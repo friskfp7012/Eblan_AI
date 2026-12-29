@@ -9,7 +9,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import torch
 from torch import nn
@@ -139,6 +139,17 @@ class PolicyAgent:
 
 
 @dataclass(frozen=True)
+class EpisodeProgress:
+    episode: int
+    total_episodes: int
+    steps: int
+    opponent: str
+    result: str
+    episode_return: float
+    mean_return: float
+
+
+@dataclass(frozen=True)
 class TrainingConfig:
     episodes: int = 100
     seed: int = 1
@@ -171,7 +182,7 @@ def _collect_episode(
     opponent_name: str,
     max_steps: int,
     device: torch.device,
-) -> tuple[dict[str, list[Any]], float, int]:
+) -> tuple[dict[str, list[Any]], float, int, str, str]:
     env = DurakEnv(max_steps=max_steps)
     observations, _ = env.reset(seed=seed)
     learning_player = seed % 2
@@ -219,7 +230,15 @@ def _collect_episode(
     episode_return = float(rewards[learning_player])
     if trajectory["rewards"]:
         trajectory["rewards"][-1] = episode_return
-    return trajectory, episode_return, env.step_count
+    if env.truncated:
+        result = "truncated"
+    elif env.winner is None:
+        result = "draw"
+    elif env.winner == learning_player:
+        result = "win"
+    else:
+        result = "loss"
+    return trajectory, episode_return, env.step_count, chosen_opponent, result
 
 
 def _ppo_update(
@@ -373,6 +392,7 @@ def train_policy(
     checkpoint: str | Path | None = None,
     device: str | torch.device = "cpu",
     resume: bool = True,
+    progress_callback: Callable[[EpisodeProgress], None] | None = None,
 ) -> tuple[PolicyNetwork, dict[str, Any], list[float]]:
     """Train a shared policy against seeded fixed baselines using PPO."""
     if config.episodes <= 0:
@@ -399,7 +419,7 @@ def train_policy(
         int(resume_payload.get("training_episodes", 0)) if resume_payload else 0
     )
     for episode in range(config.episodes):
-        trajectory, episode_return, steps = _collect_episode(
+        trajectory, episode_return, steps, opponent, result = _collect_episode(
             model,
             seed=config.seed + episode,
             opponent_name=config.opponent,
@@ -408,6 +428,18 @@ def train_policy(
         )
         training_steps += steps
         returns.append(episode_return)
+        if progress_callback is not None:
+            progress_callback(
+                EpisodeProgress(
+                    episode=episode + 1,
+                    total_episodes=config.episodes,
+                    steps=steps,
+                    opponent=opponent,
+                    result=result,
+                    episode_return=episode_return,
+                    mean_return=sum(returns) / len(returns),
+                )
+            )
         _ppo_update(model, optimizer, [trajectory], config, target_device)
     training_episodes += config.episodes
     if checkpoint_path is not None:

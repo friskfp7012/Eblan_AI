@@ -12,6 +12,7 @@ from durak import ActionCodec, DurakEnv, Suit
 from durak import train as train_cli
 from durak.rl import (
     ACTION_ENCODER_VERSION,
+    EpisodeProgress,
     FEATURE_SIZE,
     OBSERVATION_ENCODER_VERSION,
     PolicyAgent,
@@ -74,6 +75,48 @@ class DurakRLTests(unittest.TestCase):
         randbits.assert_not_called()
         self.assertEqual(train_policy.call_args.args[0].seed, 42)
         self.assertFalse(train_policy.call_args.kwargs["resume"])
+
+    def test_cli_prints_per_episode_progress_and_can_disable_it(self):
+        stub_metadata = {
+            "seed": 42,
+            "training_step": 30,
+            "training_episodes": 2,
+            "ruleset_id": "rules",
+            "observation_encoder_version": "obs-v1",
+            "action_encoder_version": "act-v1",
+        }
+
+        def fake_train_policy(*args, progress_callback=None, **kwargs):
+            if progress_callback is not None:
+                progress_callback(
+                    EpisodeProgress(
+                        episode=2,
+                        total_episodes=5,
+                        steps=30,
+                        opponent="throw_in",
+                        result="win",
+                        episode_return=1.0,
+                        mean_return=0.25,
+                    )
+                )
+            return None, stub_metadata, [0.0, 1.0]
+
+        with patch.object(train_cli, "train_policy", side_effect=fake_train_policy):
+            output = io.StringIO()
+            with redirect_stdout(output):
+                train_cli.main(["--seed", "42", "--episodes", "5"])
+            lines = output.getvalue().splitlines()
+            self.assertEqual(
+                lines[0],
+                "Episode 2/5 | steps=30 | opponent=throw_in | result=win"
+                " | return=1.00 | mean_return=0.25",
+            )
+            self.assertEqual(json.loads(lines[-1])["seed"], 42)
+
+            output = io.StringIO()
+            with redirect_stdout(output):
+                train_cli.main(["--seed", "42", "--episodes", "5", "--no-progress"])
+            self.assertEqual(len(output.getvalue().splitlines()), 1)
 
     def test_encoder_shape_and_public_observation_content(self):
         env = DurakEnv()
@@ -151,13 +194,24 @@ class DurakRLTests(unittest.TestCase):
             hidden_size=16,
             update_epochs=1,
         )
+        progress = []
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "smoke.pt"
-            first, metadata, returns = train_policy(config, checkpoint=path)
+            first, metadata, returns = train_policy(
+                config, checkpoint=path, progress_callback=progress.append
+            )
             self.assertTrue(path.is_file())
             second, _, _ = train_policy(config)
             restored, saved = load_checkpoint(path)
         self.assertEqual(len(returns), 1)
+        self.assertEqual(len(progress), 1)
+        self.assertEqual(progress[0].episode, 1)
+        self.assertEqual(progress[0].total_episodes, 1)
+        self.assertEqual(progress[0].opponent, "conservative")
+        self.assertEqual(progress[0].steps, metadata["training_step"])
+        self.assertEqual(progress[0].episode_return, returns[0])
+        self.assertEqual(progress[0].mean_return, returns[0])
+        self.assertIn(progress[0].result, {"win", "loss", "draw", "truncated"})
         self.assertEqual(metadata["seed"], 22)
         self.assertGreater(metadata["training_step"], 0)
         for first_param, second_param in zip(first.parameters(), second.parameters()):

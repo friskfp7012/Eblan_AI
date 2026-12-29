@@ -42,66 +42,153 @@
 Это точный набор правил текущего MVP; варианты конкретных приложений/регионов
 не выводятся из UI и не предполагаются.
 
-### Установка и запуск
+### Установка и запуск на Windows
 
-Требуется Python 3.10+. Установите PyTorch из корня репозитория (pip выберет
-совместимое колесо для вашей Windows/Linux и версии Python):
+Требуется Python 3.10 или новее. Из корня репозитория создайте виртуальное
+окружение и активируйте его в PowerShell:
 
 ```powershell
+py -3.10 -m venv .venv
+.\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 ```
 
-Для воспроизводимой демонстрационной партии:
+Если не хотите активировать окружение, запускайте его Python явно:
+`.\.venv\Scripts\python.exe -m pip install -r requirements.txt`, а затем
+замените `python` в командах ниже на `.\.venv\Scripts\python.exe`.
+В Linux эквивалентные команды: `python3 -m venv .venv`,
+`source .venv/bin/activate` и `python -m pip install -r requirements.txt`.
+
+#### Пример партии и тесты
+
+Запустить встроенных `ThrowInAgent` и `ConservativeAgent` можно так:
 
 ```powershell
-python -m durak.example --seed 7
+python -m durak.example --seed 7 --max-steps 10000
 ```
 
-Для другого seed укажите `--seed`; ограничить длину эпизода можно параметром
-`--max-steps`. Пример печатает открытое состояние стола после каждого действия,
-не раскрывая карты соперника.
-
-Короткое обучение PPO против смеси встроенных `random`, `conservative` и
-`throw_in` агентов сохраняет checkpoint в `checkpoints/durak-ppo.pt`. Если
-`--seed` не передан, генерируется случайный 64-битный seed ОС; значение
-печатается вместе с результатом и записывается в checkpoint. Явный seed
-обеспечивает воспроизводимый запуск:
-
-```powershell
-python -m durak.train --episodes 10 --seed 7
-```
-
-Каждый следующий запуск автоматически загружает существующий `--checkpoint`
-(по умолчанию `checkpoints/durak-ppo.pt`) и продолжает обучение с сохранёнными
-весами, optimizer state, общими environment steps и числом эпизодов. `--episodes`
-указывает, сколько дополнительных эпизодов выполнить в этом запуске.
-`--checkpoint PATH` задаёт одновременно источник resume и место сохранения.
-Чтобы начать новую политику, не загружая имеющуюся, укажите `--fresh`; если
-этот запуск заменит файл, прежний checkpoint сначала будет побайтно скопирован
-в `checkpoints/archive/` под уникальным временным именем.
-
-Турнир с оценкой win rate, среднего return и длины партии против каждого
-baseline:
-
-```powershell
-python -m durak.evaluate --checkpoint checkpoints/durak-ppo.pt --games 20 --seed 100
-```
-
-Обучение и оценка по умолчанию используют CPU; GPU можно выбрать через
-`--device cuda`, если установлен CUDA-совместимый PyTorch. CPU подходит для
-коротких baseline-запусков; скорость обучения зависит от устройства и длины
-партии. PPO — небольшой on-policy baseline, а не предварительно обученная или
-сильная игровая политика. Сид фиксирует инициализацию сети, перемешивание,
-выбор baseline и действия сети в рамках одного запуска. Все файлы `checkpoints/`,
-включая архивы, исключены из Git.
-
-Запуск тестов:
+Пример печатает ход и открытое состояние стола после каждого действия, не
+раскрывая карты соперника. `--seed` задаёт seed партии, `--max-steps` —
+ограничение длины. Запуск всех unit-тестов:
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
 
-### Environment API
+#### Обучение и логи
+
+Запуск без `--seed` автоматически использует случайный 64-битный seed,
+полученный от ОС. Seed выводится в JSON-результате и сохраняется в checkpoint.
+Для воспроизводимого запуска задайте его явно. В обоих случаях вывод команды
+можно показывать в терминале и одновременно писать в файл через PowerShell
+`Tee-Object`:
+
+```powershell
+New-Item -ItemType Directory -Force logs | Out-Null
+python -m durak.train --episodes 10 2>&1 |
+    Tee-Object -FilePath "logs\train-random-$(Get-Date -Format yyyyMMdd-HHmmss).log"
+python -m durak.train --episodes 10 --seed 7 2>&1 |
+    Tee-Object -FilePath "logs\train-seed-7-$(Get-Date -Format yyyyMMdd-HHmmss).log"
+```
+
+Чтобы явно начать обучение с нуля, а не возобновлять политику:
+
+```powershell
+python -m durak.train --episodes 10 --seed 7 --fresh
+```
+
+По умолчанию PPO обучается против смеси встроенных `random`, `conservative` и
+`throw_in` агентов, выполняет 100 дополнительных эпизодов и использует CPU.
+Основные параметры `durak.train`:
+
+- `--episodes N` — число новых эпизодов за запуск (по умолчанию `100`);
+- `--seed N` — фиксированный seed; без параметра генерируется новый случайный;
+- `--opponent mixed|random|conservative|throw_in` — состав соперника (по
+  умолчанию `mixed`);
+- `--max-steps N` — предел шагов партии (по умолчанию `10000`);
+- `--checkpoint PATH` — файл для загрузки/сохранения состояния (по умолчанию
+  `checkpoints/durak-ppo.pt`);
+- `--device DEVICE` — устройство PyTorch, например `cpu` или `cuda` (по
+  умолчанию `cpu`);
+- `--progress` — показывать прогресс после каждой партии; включён по умолчанию;
+- `--no-progress` — отключить строки прогресса и оставить только итоговый JSON;
+- `--fresh` — игнорировать текущий checkpoint и обучать новую политику.
+
+После завершения каждой партии CLI печатает одну строку и сразу сбрасывает
+буфер вывода (`flush`); ходы внутри партии отдельно не логируются:
+
+```text
+Episode 10/1000 | steps=... | opponent=random | result=win | return=1.00 | mean_return=0.20
+```
+
+`mean_return` здесь — среднее по сыгранным партиям текущего запуска. После
+прогресса печатается итоговая JSON-строка; для скриптов, которым нужен только
+JSON, используйте `--no-progress`. Например:
+
+```powershell
+python -m durak.train --episodes 100 --seed 7 --no-progress 2>&1 |
+    Tee-Object -FilePath "logs\train-json-$(Get-Date -Format yyyyMMdd-HHmmss).log"
+```
+
+Если checkpoint существует, обычный запуск продолжает обучение с его весами и
+состоянием optimizer. Накопленные `training_step` и `training_episodes`
+сохраняются; `--episodes` означает число дополнительных, а не общее число
+эпизодов. Если файла ещё нет, обучение начинается с новой сети. `--checkpoint`
+задаёт и источник для resume, и путь сохранения. Флаг `--fresh` пропускает
+загрузку и начинает с нуля, но при сохранении прежний файл сначала копируется
+в `checkpoints/archive/` с уникальной меткой времени. Если используется другой
+`--checkpoint PATH`, архив размещается в `archive/` рядом с ним. Каталог
+`checkpoints/` (включая архивы) исключён из Git; логи из примеров выше находятся
+в `logs/`.
+
+Seed определяет инициализацию/случайные выборы данного запуска; при передаче
+`--seed` повторный запуск с тем же seed воспроизводим при одинаковом начальном
+checkpoint и настройках. В JSON `mean_return` — средняя итоговая награда
+обучаемой стороны за эпизод этого запуска: обычно от `-1` до `1`; это не
+турнирный win rate. `checkpoint` — сохранённое состояние модели и optimizer,
+а не журнал обучения. В вывод также входят seed, число эпизодов текущего
+запуска, накопленные счётчики и путь checkpoint.
+
+#### Оценка checkpoint
+
+Турнир запускает сеть против каждого из трёх baseline и выводит win rate,
+средний return и среднее число шагов:
+
+```powershell
+python -m durak.evaluate --checkpoint checkpoints/durak-ppo.pt --games 20 --seed 100 --max-steps 10000 --device cpu
+```
+
+`--checkpoint PATH` обязателен; `--games N` задаёт число партий против каждого
+baseline (по умолчанию `20`), `--seed N` — seed турнира (по умолчанию `1`),
+`--max-steps N` ограничивает длину партии (по умолчанию `10000`), `--device DEVICE`
+выбирает `cpu` или доступный `cuda` (по умолчанию `cpu`). Сохранить отчёт
+турнира и сообщения об ошибках в лог можно так:
+
+```powershell
+python -m durak.evaluate --checkpoint checkpoints/durak-ppo.pt --games 20 --seed 100 2>&1 |
+    Tee-Object -FilePath "logs\eval.log"
+```
+
+Отдельного CLI-режима для просмотра партии с обученной сетью сейчас нет.
+Доступный `PolicyAgent` можно использовать через Python API, например чтобы
+посмотреть игру детерминированной политикой против встроенного агента:
+
+```python
+from durak import ConservativeAgent, DurakEnv
+from durak.rl import PolicyAgent, load_checkpoint
+
+model, _ = load_checkpoint("checkpoints/durak-ppo.pt")
+agents = {0: PolicyAgent(model, deterministic=True), 1: ConservativeAgent()}
+env = DurakEnv()
+observations, _ = env.reset(seed=7)
+while not env.terminated and not env.truncated:
+    player = env.current_player
+    action = agents[player].act(observations[player])
+    observations, _, _, _, _ = env.step(action, player=player)
+    print(action, env.render())
+```
+
+### API среды
 
 Среда предоставляет чёткий multi-agent API, а не требует Gymnasium:
 
@@ -148,7 +235,7 @@ while not env.terminated and not env.truncated:
 `ThrowInAgent` также использует дешёвые подкидывания и допустимые переводы.
 Агенты получают только observation активного игрока.
 
-### RL baseline
+### Базовая RL-модель
 
 `durak/rl.py` кодирует только наблюдение активного игрока. Вектор признаков
 содержит 36 multi-hot собственной руки, атак и защит, открытый козырь,
