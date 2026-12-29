@@ -64,7 +64,7 @@ python -m pip install -r requirements.txt
 Запустить встроенных `ThrowInAgent` и `ConservativeAgent` можно так:
 
 ```powershell
-python -m durak.example --seed 7 --max-steps 10000
+python -m durak.example --seed 7 --max-steps 800
 ```
 
 Пример печатает ход и открытое состояние стола после каждого действия, не
@@ -105,7 +105,8 @@ python -m durak.train --episodes 10 --seed 7 --fresh
 - `--seed N` — фиксированный seed; без параметра генерируется новый случайный;
 - `--opponent mixed|random|conservative|throw_in` — состав соперника (по
   умолчанию `mixed`);
-- `--max-steps N` — предел шагов партии (по умолчанию `10000`);
+- `--max-steps N` — предел шагов партии (по умолчанию `800`; можно
+  указать другое значение);
 - `--checkpoint PATH` — файл для загрузки/сохранения состояния (по умолчанию
   `checkpoints/durak-ppo.pt`);
 - `--device DEVICE` — устройство PyTorch, например `cpu` или `cuda` (по
@@ -139,7 +140,9 @@ python -m durak.train --episodes 100 --seed 7 --no-progress 2>&1 |
 в `checkpoints/archive/` с уникальной меткой времени. Если используется другой
 `--checkpoint PATH`, архив размещается в `archive/` рядом с ним. Каталог
 `checkpoints/` (включая архивы) исключён из Git; логи из примеров выше находятся
-в `logs/`.
+в `logs/`. Каждая партия ограничена 800 действиями по умолчанию; значение
+можно менять через `--max-steps N`. При достижении лимита среда завершает её с
+`truncated=True`.
 
 Seed определяет инициализацию/случайные выборы данного запуска; при передаче
 `--seed` повторный запуск с тем же seed воспроизводим при одинаковом начальном
@@ -155,12 +158,13 @@ checkpoint и настройках. В JSON `mean_return` — средняя и�
 средний return и среднее число шагов:
 
 ```powershell
-python -m durak.evaluate --checkpoint checkpoints/durak-ppo.pt --games 20 --seed 100 --max-steps 10000 --device cpu
+python -m durak.evaluate --checkpoint checkpoints/durak-ppo.pt --games 20 --seed 100 --max-steps 800 --device cpu
 ```
 
 `--checkpoint PATH` обязателен; `--games N` задаёт число партий против каждого
 baseline (по умолчанию `20`), `--seed N` — seed турнира (по умолчанию `1`),
-`--max-steps N` ограничивает длину партии (по умолчанию `10000`), `--device DEVICE`
+`--max-steps N` ограничивает длину партии (по умолчанию `800`; можно
+переопределить), `--device DEVICE`
 выбирает `cpu` или доступный `cuda` (по умолчанию `cpu`). Сохранить отчёт
 турнира и сообщения об ошибках в лог можно так:
 

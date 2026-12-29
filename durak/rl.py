@@ -154,7 +154,7 @@ class TrainingConfig:
     episodes: int = 100
     seed: int = 1
     opponent: str = "mixed"
-    max_steps: int = 10_000
+    max_steps: int = 800
     hidden_size: int = 128
     learning_rate: float = 3e-4
     gamma: float = 0.99

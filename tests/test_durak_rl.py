@@ -1,7 +1,8 @@
+import inspect
+import io
+import json
 import tempfile
 import unittest
-import json
-import io
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -9,6 +10,8 @@ from unittest.mock import patch
 import torch
 
 from durak import ActionCodec, DurakEnv, Suit
+from durak import evaluate as evaluate_cli
+from durak import example as example_cli
 from durak import train as train_cli
 from durak.rl import (
     ACTION_ENCODER_VERSION,
@@ -27,6 +30,86 @@ from durak.evaluate import evaluate_tournament
 
 
 class DurakRLTests(unittest.TestCase):
+    def test_api_and_cli_max_steps_defaults_and_overrides(self):
+        self.assertEqual(TrainingConfig().max_steps, 800)
+        evaluation_default = inspect.signature(
+            evaluate_cli.evaluate_tournament
+        ).parameters["max_steps"].default
+        example_default = inspect.signature(example_cli.play).parameters[
+            "max_steps"
+        ].default
+        self.assertEqual(evaluation_default, 800)
+        self.assertEqual(example_default, 800)
+
+        with patch.object(
+            train_cli,
+            "train_policy",
+            return_value=(
+                None,
+                {
+                    "seed": 1,
+                    "training_step": 0,
+                    "training_episodes": 1,
+                    "ruleset_id": "rules",
+                    "observation_encoder_version": "obs-v1",
+                    "action_encoder_version": "act-v1",
+                },
+                [0.0],
+            ),
+        ) as train_policy:
+            with redirect_stdout(io.StringIO()):
+                train_cli.main(["--seed", "1", "--episodes", "1"])
+                self.assertEqual(train_policy.call_args.args[0].max_steps, 800)
+                train_cli.main(
+                    ["--seed", "1", "--episodes", "1", "--max-steps", "1200"]
+                )
+                self.assertEqual(train_policy.call_args.args[0].max_steps, 1200)
+
+        with patch.object(example_cli, "play") as play:
+            with patch("sys.argv", ["durak.example"]):
+                example_cli.main()
+            self.assertEqual(play.call_args.args, (7, 800))
+            with patch("sys.argv", ["durak.example", "--max-steps", "1200"]):
+                example_cli.main()
+            self.assertEqual(play.call_args.args, (7, 1200))
+
+        with patch.object(
+            evaluate_cli,
+            "load_checkpoint",
+            return_value=(
+                None,
+                {
+                    "seed": 1,
+                    "training_step": 0,
+                    "ruleset_id": "rules",
+                    "observation_encoder_version": "obs-v1",
+                    "action_encoder_version": "act-v1",
+                },
+            ),
+        ):
+            with patch.object(
+                evaluate_cli, "evaluate_tournament", return_value={}
+            ) as evaluate:
+                with redirect_stdout(io.StringIO()):
+                    with patch(
+                        "sys.argv",
+                        ["durak.evaluate", "--checkpoint", "model.pt"],
+                    ):
+                        evaluate_cli.main()
+                    self.assertEqual(evaluate.call_args.kwargs["max_steps"], 800)
+                    with patch(
+                        "sys.argv",
+                        [
+                            "durak.evaluate",
+                            "--checkpoint",
+                            "model.pt",
+                            "--max-steps",
+                            "1200",
+                        ],
+                    ):
+                        evaluate_cli.main()
+                    self.assertEqual(evaluate.call_args.kwargs["max_steps"], 1200)
+
     def test_cli_random_seed_is_os_generated_and_logged(self):
         stub_metadata = {
             "seed": 0,

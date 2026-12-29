@@ -27,7 +27,7 @@ def evaluate_tournament(
     *,
     games: int = 20,
     seed: int = 1,
-    max_steps: int = 10_000,
+    max_steps: int = 800,
     device: str = "cpu",
 ) -> dict[str, dict[str, float | int]]:
     if games <= 0:
@@ -99,7 +99,7 @@ def main() -> None:
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--games", type=int, default=20)
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--max-steps", type=int, default=10_000)
+    parser.add_argument("--max-steps", type=int, default=800)
     parser.add_argument("--device", default="cpu")
     args = parser.parse_args()
     model, metadata = load_checkpoint(args.checkpoint, device=args.device)

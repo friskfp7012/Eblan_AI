@@ -36,7 +36,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         choices=("mixed", "random", "conservative", "throw_in"),
         default="mixed",
     )
-    parser.add_argument("--max-steps", type=int, default=10_000)
+    parser.add_argument("--max-steps", type=int, default=800)
     parser.add_argument("--checkpoint", default="checkpoints/durak-ppo.pt")
     parser.add_argument(
         "--fresh",
