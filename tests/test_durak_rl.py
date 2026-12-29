@@ -54,6 +54,8 @@ class DurakRLTests(unittest.TestCase):
                     "training_step": 0,
                     "training_episodes": 1,
                     "ruleset_id": "rules",
+                    "mean_total_training_return": 0.0,
+                    "mean_cumulative_shaping_reward": 0.0,
                     "observation_encoder_version": "obs-v1",
                     "action_encoder_version": "act-v1",
                 },
@@ -119,6 +121,8 @@ class DurakRLTests(unittest.TestCase):
             "training_step": 0,
             "training_episodes": 1,
             "ruleset_id": "rules",
+            "mean_total_training_return": 0.0,
+            "mean_cumulative_shaping_reward": 0.0,
             "observation_encoder_version": "obs-v1",
             "action_encoder_version": "act-v1",
         }
@@ -147,6 +151,8 @@ class DurakRLTests(unittest.TestCase):
             "training_step": 0,
             "training_episodes": 1,
             "ruleset_id": "rules",
+            "mean_total_training_return": 0.0,
+            "mean_cumulative_shaping_reward": 0.0,
             "observation_encoder_version": "obs-v1",
             "action_encoder_version": "act-v1",
         }
@@ -161,6 +167,27 @@ class DurakRLTests(unittest.TestCase):
         randbits.assert_not_called()
         self.assertEqual(train_policy.call_args.args[0].seed, 42)
         self.assertFalse(train_policy.call_args.kwargs["resume"])
+        self.assertEqual(train_policy.call_args.args[0].shaping_scale, 0.05)
+
+        with patch.object(
+            train_cli,
+            "train_policy",
+            return_value=(None, stub_metadata, [0.0]),
+        ) as train_policy:
+            with redirect_stdout(io.StringIO()):
+                train_cli.main(["--seed", "42", "--episodes", "1", "--no-shaping"])
+            self.assertEqual(train_policy.call_args.args[0].shaping_scale, 0.0)
+
+        with patch.object(
+            train_cli,
+            "train_policy",
+            return_value=(None, stub_metadata, [0.0]),
+        ) as train_policy:
+            with redirect_stdout(io.StringIO()):
+                train_cli.main(
+                    ["--seed", "42", "--episodes", "1", "--shaping-scale", "0.1"]
+                )
+            self.assertEqual(train_policy.call_args.args[0].shaping_scale, 0.1)
 
     def test_cli_prints_per_episode_progress_and_can_disable_it(self):
         stub_metadata = {
@@ -168,6 +195,8 @@ class DurakRLTests(unittest.TestCase):
             "training_step": 30,
             "training_episodes": 2,
             "ruleset_id": "rules",
+            "mean_total_training_return": 1.1,
+            "mean_cumulative_shaping_reward": 0.1,
             "observation_encoder_version": "obs-v1",
             "action_encoder_version": "act-v1",
         }
@@ -183,6 +212,12 @@ class DurakRLTests(unittest.TestCase):
                         result="win",
                         episode_return=1.0,
                         mean_return=0.25,
+                        terminal_return=1.0,
+                        cumulative_shaping_reward=0.1,
+                        total_training_return=1.1,
+                        learning_player=1,
+                        opponent_player=0,
+                        initial_attacker=0,
                     )
                 )
             return None, stub_metadata, [0.0, 1.0]
@@ -195,7 +230,9 @@ class DurakRLTests(unittest.TestCase):
             self.assertEqual(
                 lines[0],
                 "Episode 2/5 | steps=30 | opponent=throw_in | result=win"
-                " | return=1.00 | mean_return=0.25",
+                " | terminal_return=1.00 | cumulative_shaping_reward=0.100"
+                " | training_return=1.100 | mean_return=0.25"
+                " | roles=policy:1,opponent:0,initial_attacker:0",
             )
             self.assertEqual(json.loads(lines[-1])["seed"], 42)
 

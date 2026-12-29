@@ -21,8 +21,12 @@ def _print_progress(progress: EpisodeProgress) -> None:
         f" | steps={progress.steps}"
         f" | opponent={progress.opponent}"
         f" | result={progress.result}"
-        f" | return={progress.episode_return:.2f}"
-        f" | mean_return={progress.mean_return:.2f}",
+        f" | terminal_return={progress.terminal_return:.2f}"
+        f" | cumulative_shaping_reward={progress.cumulative_shaping_reward:.3f}"
+        f" | training_return={progress.total_training_return:.3f}"
+        f" | mean_return={progress.mean_return:.2f}"
+        f" | roles=policy:{progress.learning_player},opponent:{progress.opponent_player},"
+        f"initial_attacker:{progress.initial_attacker}",
         flush=True,
     )
 
@@ -37,6 +41,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         default="mixed",
     )
     parser.add_argument("--max-steps", type=int, default=800)
+    parser.add_argument(
+        "--shaping-scale",
+        type=float,
+        default=0.05,
+        help="scale for potential-based shaping rewards (default: 0.05)",
+    )
+    parser.add_argument(
+        "--no-shaping",
+        action="store_true",
+        help="disable potential-based reward shaping",
+    )
     parser.add_argument("--checkpoint", default="checkpoints/durak-ppo.pt")
     parser.add_argument(
         "--fresh",
@@ -59,6 +74,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         seed=seed,
         opponent=args.opponent,
         max_steps=args.max_steps,
+        shaping_scale=0.0 if args.no_shaping else args.shaping_scale,
     )
     _, metadata, returns = train_policy(
         config,
@@ -74,6 +90,11 @@ def main(argv: Sequence[str] | None = None) -> None:
                 "seed": seed,
                 "episodes": len(returns),
                 "mean_return": sum(returns) / len(returns),
+                "mean_terminal_return": sum(returns) / len(returns),
+                "mean_total_training_return": metadata["mean_total_training_return"],
+                "mean_cumulative_shaping_reward": metadata[
+                    "mean_cumulative_shaping_reward"
+                ],
                 "checkpoint": args.checkpoint,
             },
             sort_keys=True,
