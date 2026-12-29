@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -28,7 +29,7 @@ from durak.rl import (
     train_policy,
 )
 from durak.evaluate import evaluate_tournament
-from durak.play import play_game
+from durak.play import GAME_FORMAT_VERSION, play_game, save_game_record
 
 
 class DurakRLTests(unittest.TestCase):
@@ -383,6 +384,7 @@ class DurakRLTests(unittest.TestCase):
             )
             output = io.StringIO()
             with redirect_stdout(output):
+                games_dir = Path(directory) / "game-records"
                 play_cli.main(
                     [
                         "--checkpoint",
@@ -395,37 +397,128 @@ class DurakRLTests(unittest.TestCase):
                         "0",
                         "--max-steps",
                         "3",
+                        "--games-dir",
+                        str(games_dir),
                     ]
                 )
 
-        text = output.getvalue()
-        lines = text.splitlines()
-        self.assertIn("Game seed=44221 | model_player=0 | opponent=throw_in", lines[0])
-        self.assertEqual(len([line for line in lines if line.startswith("Step ")]), 3)
-        self.assertIn("action=", lines[1])
-        self.assertIn("phase=", lines[1])
-        self.assertIn("table=[", lines[1])
-        self.assertIn("winner=None", lines[1])
-        self.assertIn("truncated=False", lines[1])
-        self.assertIn("Result: truncated after 3 steps (limit=3)", lines[-1])
-        self.assertNotIn("opponent_hand", text)
-        self.assertNotIn("opponent cards=", text)
+            text = output.getvalue()
+            lines = text.splitlines()
+            self.assertIn("Game seed=44221 | model_player=0 | opponent=throw_in", lines[0])
+            self.assertEqual(len([line for line in lines if line.startswith("Step ")]), 3)
+            self.assertIn("action=", lines[1])
+            self.assertIn("phase=", lines[1])
+            self.assertIn("table=[", lines[1])
+            self.assertIn("winner=None", lines[1])
+            self.assertIn("truncated=False", lines[1])
+            self.assertIn("Result: truncated after 3 steps (limit=3)", text)
+            self.assertNotIn("opponent_hand", text)
+            self.assertNotIn("opponent cards=", text)
+            saved_path = Path(lines[-1].removeprefix("Saved game: "))
+            self.assertTrue(saved_path.is_file())
+            self.assertEqual(saved_path.parent, games_dir)
+            record = json.loads(saved_path.read_text(encoding="utf-8"))
+            self.assertIn("Saved game:", lines[-1])
+
+        self.assertEqual(record["format_version"], GAME_FORMAT_VERSION)
+        self.assertEqual(record["seed"], 44221)
+        self.assertEqual(record["opponent"], "throw_in")
+        self.assertEqual(record["model_player"], 0)
+        self.assertEqual(record["checkpoint"]["seed"], 1)
+        self.assertEqual(record["checkpoint"]["training_step"], 0)
+        self.assertIn("ruleset_id", record)
+        self.assertEqual(
+            datetime.fromisoformat(record["timestamp"]).utcoffset().total_seconds(),
+            0,
+        )
+        self.assertEqual(record["max_steps"], 3)
+        self.assertEqual(record["final"]["result"], "truncated")
+        self.assertTrue(record["final"]["truncated"])
+        self.assertEqual(record["final"]["step_count"], 3)
+        self.assertEqual(len(record["steps"]), 3)
+        self.assertIn("hand_sizes", record["initial_state"])
+        self.assertIn("table", record["initial_state"])
+        step = record["steps"][0]
+        self.assertEqual(step["step"], 1)
+        self.assertIn("player", step)
+        self.assertIn("phase", step)
+        self.assertIn("table", step)
+        self.assertIn("hand_sizes", step)
+        self.assertIn("observation", step)
+        self.assertIn("hand", step["observation"])
+        self.assertNotIn("opponent_hand", step["observation"])
+        self.assertIn("kind", step["action"])
+        self.assertIn("card", step["action"])
+        self.assertIn("target_index", step["action"])
 
     def test_play_game_supports_each_opponent_and_model_seat(self):
         for opponent in ("random", "conservative", "throw_in"):
             output = io.StringIO()
-            winner, truncated, steps = play_game(
+            record = play_game(
                 PolicyNetwork(hidden_size=16),
                 seed=5,
                 opponent=opponent,
                 model_player=1,
                 max_steps=2,
                 output=output,
+                checkpoint_path="model.pt",
+                checkpoint_metadata={"seed": 7, "training_step": 1},
             )
-            self.assertIsNone(winner)
-            self.assertTrue(truncated)
-            self.assertEqual(steps, 2)
+            self.assertIsNone(record["final"]["winner"])
+            self.assertTrue(record["final"]["truncated"])
+            self.assertEqual(record["final"]["step_count"], 2)
             self.assertIn("model_player=1", output.getvalue())
+
+    def test_play_cli_no_save_does_not_create_game_directory(self):
+        model = PolicyNetwork(hidden_size=16)
+        with tempfile.TemporaryDirectory() as directory:
+            checkpoint = Path(directory) / "model.pt"
+            games_dir = Path(directory) / "not-created"
+            from durak.rl import save_checkpoint
+
+            save_checkpoint(
+                checkpoint,
+                model,
+                torch.optim.Adam(model.parameters()),
+                seed=1,
+                training_step=0,
+            )
+            output = io.StringIO()
+            with redirect_stdout(output):
+                play_cli.main(
+                    [
+                        "--checkpoint",
+                        str(checkpoint),
+                        "--seed",
+                        "4",
+                        "--max-steps",
+                        "1",
+                        "--games-dir",
+                        str(games_dir),
+                        "--no-save",
+                    ]
+                )
+            self.assertFalse(games_dir.exists())
+            self.assertNotIn("Saved game:", output.getvalue())
+
+    def test_game_record_save_uses_unique_names_and_keeps_prior_record(self):
+        fixed_time = datetime(2026, 1, 2, tzinfo=timezone.utc)
+        record = {"seed": 9, "steps": [], "final": {"winner": 0}}
+        with tempfile.TemporaryDirectory() as directory:
+            with patch("durak.play.datetime") as datetime_mock:
+                datetime_mock.now.return_value = fixed_time
+                first_path = save_game_record(record, directory)
+                second_path = save_game_record(record, directory)
+
+            self.assertNotEqual(first_path, second_path)
+            self.assertTrue(first_path.is_file())
+            self.assertTrue(second_path.is_file())
+            self.assertEqual(json.loads(first_path.read_text())["seed"], 9)
+            self.assertEqual(json.loads(second_path.read_text())["final"]["winner"], 0)
+            self.assertEqual(
+                {path.suffix for path in Path(directory).iterdir()},
+                {".json"},
+            )
 
 
 if __name__ == "__main__":

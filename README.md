@@ -186,7 +186,22 @@ python -m durak.play --checkpoint checkpoints/durak-ppo.pt --seed 44221 --oppone
 `--opponent` выбирает `random`, `conservative` или `throw_in` (по умолчанию
 `throw_in`); `--model-player` задаёт сторону модели (`0` или `1`, по умолчанию
 `0`); `--max-steps` ограничивает игру (по умолчанию `800`), а `--device`
-выбирает устройство PyTorch (по умолчанию `cpu`).
+выбирает устройство PyTorch (по умолчанию `cpu`). После партии JSON-запись
+автоматически сохраняется в `games/`; точный путь печатается в stdout.
+`--games-dir PATH` меняет каталог сохранения, а `--no-save` отключает запись.
+
+Файл игры имеет версию формата и содержит seed, настройки соперников, краткие
+метаданные checkpoint, ruleset и лимит ходов, начальное состояние, trace всех
+ходов с действием, фазой, столом, размерами рук и наблюдением активного игрока,
+а также timestamp и итог (`winner`, `truncated`, число шагов). В каждом
+наблюдении хранится только рука текущего игрока; карты руки соперника не
+добавляются. Запись создаётся атомарно во временный файл, затем переносится в
+уникальный файл вида `game-<timestamp>-seed-<seed>.json`. `games/` исключён из
+Git. Пример без сохранения:
+
+```powershell
+python -m durak.play --checkpoint checkpoints/durak-ppo.pt --seed 44221 --opponent throw_in --model-player 0 --max-steps 800 --no-save
+```
 
 ### API среды
 
