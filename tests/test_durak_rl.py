@@ -1,10 +1,15 @@
 import tempfile
 import unittest
+import json
+import io
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 import torch
 
 from durak import ActionCodec, DurakEnv, Suit
+from durak import train as train_cli
 from durak.rl import (
     ACTION_ENCODER_VERSION,
     FEATURE_SIZE,
@@ -21,6 +26,55 @@ from durak.evaluate import evaluate_tournament
 
 
 class DurakRLTests(unittest.TestCase):
+    def test_cli_random_seed_is_os_generated_and_logged(self):
+        stub_metadata = {
+            "seed": 0,
+            "training_step": 0,
+            "training_episodes": 1,
+            "ruleset_id": "rules",
+            "observation_encoder_version": "obs-v1",
+            "action_encoder_version": "act-v1",
+        }
+        output = io.StringIO()
+        with patch.object(train_cli.secrets, "randbits", return_value=987654321) as randbits:
+            with patch.object(
+                train_cli,
+                "train_policy",
+                return_value=(None, stub_metadata, [0.0]),
+            ) as train_policy:
+                with redirect_stdout(output):
+                    train_cli.main(["--episodes", "1"])
+
+        randbits.assert_called_once_with(64)
+        config = train_policy.call_args.args[0]
+        self.assertEqual(config.seed, 987654321)
+        self.assertTrue(train_policy.call_args.kwargs["resume"])
+        self.assertEqual(
+            train_policy.call_args.kwargs["checkpoint"], "checkpoints/durak-ppo.pt"
+        )
+        self.assertEqual(json.loads(output.getvalue())["seed"], 987654321)
+
+    def test_cli_explicit_seed_and_fresh_flag_are_honored(self):
+        stub_metadata = {
+            "seed": 42,
+            "training_step": 0,
+            "training_episodes": 1,
+            "ruleset_id": "rules",
+            "observation_encoder_version": "obs-v1",
+            "action_encoder_version": "act-v1",
+        }
+        with patch.object(train_cli.secrets, "randbits") as randbits:
+            with patch.object(
+                train_cli,
+                "train_policy",
+                return_value=(None, stub_metadata, [0.0]),
+            ) as train_policy:
+                with redirect_stdout(io.StringIO()):
+                    train_cli.main(["--seed", "42", "--fresh", "--episodes", "1"])
+        randbits.assert_not_called()
+        self.assertEqual(train_policy.call_args.args[0].seed, 42)
+        self.assertFalse(train_policy.call_args.kwargs["resume"])
+
     def test_encoder_shape_and_public_observation_content(self):
         env = DurakEnv()
         observations, _ = env.reset(seed=314)
@@ -111,6 +165,45 @@ class DurakRLTests(unittest.TestCase):
         for expected, actual in zip(first.parameters(), restored.parameters()):
             self.assertTrue(torch.equal(expected, actual))
         self.assertEqual(saved["training_step"], metadata["training_step"])
+
+    def test_training_resumes_state_and_archives_exact_previous_checkpoint(self):
+        config = TrainingConfig(
+            episodes=1,
+            seed=41,
+            opponent="conservative",
+            max_steps=1_000,
+            hidden_size=16,
+            update_epochs=1,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "durak-ppo.pt"
+            _, first_metadata, _ = train_policy(config, checkpoint=path)
+            original_checkpoint = path.read_bytes()
+
+            _, resumed_metadata, _ = train_policy(config, checkpoint=path)
+            resumed_checkpoint = path.read_bytes()
+
+            archive_files = list((Path(directory) / "archive").glob("*.pt"))
+            self.assertEqual(len(archive_files), 1)
+            self.assertEqual(archive_files[0].read_bytes(), original_checkpoint)
+            _, checkpoint = load_checkpoint(path)
+            self.assertTrue(resumed_metadata["resumed"])
+            self.assertEqual(resumed_metadata["training_episodes"], 2)
+            self.assertEqual(checkpoint["training_episodes"], 2)
+            self.assertGreater(
+                resumed_metadata["training_step"], first_metadata["training_step"]
+            )
+            self.assertTrue(checkpoint["optimizer_state_dict"]["state"])
+
+            _, fresh_metadata, _ = train_policy(config, checkpoint=path, resume=False)
+            archive_files = list((Path(directory) / "archive").glob("*.pt"))
+            self.assertEqual(len(archive_files), 2)
+            self.assertEqual(
+                {archived.read_bytes() for archived in archive_files},
+                {original_checkpoint, resumed_checkpoint},
+            )
+            self.assertFalse(fresh_metadata["resumed"])
+            self.assertEqual(fresh_metadata["training_episodes"], 1)
 
     def test_tournament_reports_each_baseline_and_neural_aggregate(self):
         report = evaluate_tournament(PolicyNetwork(hidden_size=16), games=2, seed=3)

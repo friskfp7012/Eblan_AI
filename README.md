@@ -62,11 +62,23 @@ python -m durak.example --seed 7
 не раскрывая карты соперника.
 
 Короткое обучение PPO против смеси встроенных `random`, `conservative` и
-`throw_in` агентов создаёт `checkpoints/durak-ppo.pt`:
+`throw_in` агентов сохраняет checkpoint в `checkpoints/durak-ppo.pt`. Если
+`--seed` не передан, генерируется случайный 64-битный seed ОС; значение
+печатается вместе с результатом и записывается в checkpoint. Явный seed
+обеспечивает воспроизводимый запуск:
 
 ```powershell
-python -m durak.train --episodes 10 --seed 7 --checkpoint checkpoints/durak-ppo.pt
+python -m durak.train --episodes 10 --seed 7
 ```
+
+Каждый следующий запуск автоматически загружает существующий `--checkpoint`
+(по умолчанию `checkpoints/durak-ppo.pt`) и продолжает обучение с сохранёнными
+весами, optimizer state, общими environment steps и числом эпизодов. `--episodes`
+указывает, сколько дополнительных эпизодов выполнить в этом запуске.
+`--checkpoint PATH` задаёт одновременно источник resume и место сохранения.
+Чтобы начать новую политику, не загружая имеющуюся, укажите `--fresh`; если
+этот запуск заменит файл, прежний checkpoint сначала будет побайтно скопирован
+в `checkpoints/archive/` под уникальным временным именем.
 
 Турнир с оценкой win rate, среднего return и длины партии против каждого
 baseline:
@@ -80,7 +92,8 @@ python -m durak.evaluate --checkpoint checkpoints/durak-ppo.pt --games 20 --seed
 коротких baseline-запусков; скорость обучения зависит от устройства и длины
 партии. PPO — небольшой on-policy baseline, а не предварительно обученная или
 сильная игровая политика. Сид фиксирует инициализацию сети, перемешивание,
-выбор baseline и действия сети в рамках одного запуска.
+выбор baseline и действия сети в рамках одного запуска. Все файлы `checkpoints/`,
+включая архивы, исключены из Git.
 
 Запуск тестов:
 
@@ -145,7 +158,7 @@ while not env.terminated and not env.truncated:
 колоды не считываются энкодером. PPO обновляет общую actor-critic политику по
 эпизодам против фиксированных baseline; сторона обучения чередуется по seed.
 Checkpoint сохраняет веса и состояние optimizer, версии encoder/action codec,
-ruleset id, seed и число environment steps.
+ruleset id, seed, число environment steps и завершённых training episodes.
 
 ### Структура
 

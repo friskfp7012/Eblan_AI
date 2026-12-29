@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import random
+import os
+import shutil
+import tempfile
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -296,24 +300,46 @@ def save_checkpoint(
     *,
     seed: int,
     training_step: int,
+    training_episodes: int = 0,
     ruleset_id: str = DEFAULT_RULESET_ID,
 ) -> None:
-    """Persist weights, optimizer, encoder identities, seed and training step."""
+    """Archive any existing checkpoint, then persist the current training state."""
     checkpoint_path = Path(path)
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(
-        {
-            "model_state_dict": model.state_dict(),
-            "optimizer_state_dict": optimizer.state_dict(),
-            "hidden_size": model.hidden_size,
-            "observation_encoder_version": OBSERVATION_ENCODER_VERSION,
-            "action_encoder_version": ACTION_ENCODER_VERSION,
-            "ruleset_id": ruleset_id,
-            "seed": seed,
-            "training_step": training_step,
-        },
-        checkpoint_path,
-    )
+    if checkpoint_path.exists():
+        archive_dir = checkpoint_path.parent / "archive"
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+        archive_path = archive_dir / f"{checkpoint_path.stem}-{timestamp}{checkpoint_path.suffix}"
+        suffix = 1
+        while archive_path.exists():
+            archive_path = archive_dir / (
+                f"{checkpoint_path.stem}-{timestamp}-{suffix}{checkpoint_path.suffix}"
+            )
+            suffix += 1
+        shutil.copy2(checkpoint_path, archive_path)
+    payload = {
+        "model_state_dict": model.state_dict(),
+        "optimizer_state_dict": optimizer.state_dict(),
+        "hidden_size": model.hidden_size,
+        "observation_encoder_version": OBSERVATION_ENCODER_VERSION,
+        "action_encoder_version": ACTION_ENCODER_VERSION,
+        "ruleset_id": ruleset_id,
+        "seed": seed,
+        "training_step": training_step,
+        "training_episodes": training_episodes,
+    }
+    temporary_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=checkpoint_path.parent, suffix=".tmp", delete=False
+        ) as temporary_file:
+            temporary_path = temporary_file.name
+        torch.save(payload, temporary_path)
+        os.replace(temporary_path, checkpoint_path)
+    finally:
+        if temporary_path is not None and os.path.exists(temporary_path):
+            os.unlink(temporary_path)
 
 
 def load_checkpoint(
@@ -346,6 +372,7 @@ def train_policy(
     *,
     checkpoint: str | Path | None = None,
     device: str | torch.device = "cpu",
+    resume: bool = True,
 ) -> tuple[PolicyNetwork, dict[str, Any], list[float]]:
     """Train a shared policy against seeded fixed baselines using PPO."""
     if config.episodes <= 0:
@@ -357,10 +384,20 @@ def train_policy(
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(config.seed)
     target_device = torch.device(device)
-    model = PolicyNetwork(config.hidden_size).to(target_device)
+    checkpoint_path = Path(checkpoint) if checkpoint is not None else None
+    resume_payload = None
+    if resume and checkpoint_path is not None and checkpoint_path.is_file():
+        model, resume_payload = load_checkpoint(checkpoint_path, device=target_device)
+    else:
+        model = PolicyNetwork(config.hidden_size).to(target_device)
     optimizer = torch.optim.Adam(model.parameters(), lr=config.learning_rate)
+    if resume_payload is not None:
+        optimizer.load_state_dict(resume_payload["optimizer_state_dict"])
     returns: list[float] = []
-    training_steps = 0
+    training_steps = int(resume_payload.get("training_step", 0)) if resume_payload else 0
+    training_episodes = (
+        int(resume_payload.get("training_episodes", 0)) if resume_payload else 0
+    )
     for episode in range(config.episodes):
         trajectory, episode_return, steps = _collect_episode(
             model,
@@ -372,18 +409,22 @@ def train_policy(
         training_steps += steps
         returns.append(episode_return)
         _ppo_update(model, optimizer, [trajectory], config, target_device)
-    if checkpoint is not None:
+    training_episodes += config.episodes
+    if checkpoint_path is not None:
         save_checkpoint(
-            checkpoint,
+            checkpoint_path,
             model,
             optimizer,
             seed=config.seed,
             training_step=training_steps,
+            training_episodes=training_episodes,
             ruleset_id=DEFAULT_RULESET_ID,
         )
     metadata = {
         "seed": config.seed,
         "training_step": training_steps,
+        "training_episodes": training_episodes,
+        "resumed": resume_payload is not None,
         "ruleset_id": DEFAULT_RULESET_ID,
         "observation_encoder_version": OBSERVATION_ENCODER_VERSION,
         "action_encoder_version": ACTION_ENCODER_VERSION,

@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import argparse
 import json
+import secrets
+from typing import Sequence
 
 from .rl import TrainingConfig, train_policy
 
 
-def main() -> None:
+def resolve_seed(seed: int | None) -> int:
+    """Use a caller-supplied seed or draw an unpredictable seed from the OS."""
+    return seed if seed is not None else secrets.randbits(64)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Train a PPO Durak policy")
     parser.add_argument("--episodes", type=int, default=100)
-    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--seed", type=int, help="reproducible run seed (default: random)")
     parser.add_argument(
         "--opponent",
         choices=("mixed", "random", "conservative", "throw_in"),
@@ -19,21 +26,28 @@ def main() -> None:
     )
     parser.add_argument("--max-steps", type=int, default=10_000)
     parser.add_argument("--checkpoint", default="checkpoints/durak-ppo.pt")
+    parser.add_argument(
+        "--fresh",
+        action="store_true",
+        help="ignore an existing checkpoint and start a new policy",
+    )
     parser.add_argument("--device", default="cpu")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    seed = resolve_seed(args.seed)
     config = TrainingConfig(
         episodes=args.episodes,
-        seed=args.seed,
+        seed=seed,
         opponent=args.opponent,
         max_steps=args.max_steps,
     )
     _, metadata, returns = train_policy(
-        config, checkpoint=args.checkpoint, device=args.device
+        config, checkpoint=args.checkpoint, device=args.device, resume=not args.fresh
     )
     print(
         json.dumps(
             {
                 **metadata,
+                "seed": seed,
                 "episodes": len(returns),
                 "mean_return": sum(returns) / len(returns),
                 "checkpoint": args.checkpoint,
