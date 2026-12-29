@@ -1,6 +1,9 @@
 import random
+import tempfile
 import unittest
+from pathlib import Path
 
+import torch
 from durak import Action, ActionCodec, ActionKind, Card, DurakEnv, Phase, Rank, Suit, full_deck
 from durak.env import ALL_CARDS_MASK, cards_to_bitmask
 from durak.rl import (
@@ -9,6 +12,7 @@ from durak.rl import (
     ObservationEncoderCompatibilityError,
     checkpoint_metadata,
     encode_observation,
+    load_checkpoint,
     validate_checkpoint_metadata,
 )
 
@@ -289,23 +293,35 @@ class CardMemoryTests(unittest.TestCase):
 
     def test_encoder_uses_versioned_fixed_shape(self) -> None:
         observation = self.env.observe(self.env.current_player)
-        encoded = encode_observation(observation)
-        self.assertEqual(len(encoded), OBSERVATION_SIZE)
-        self.assertEqual(OBSERVATION_ENCODER_VERSION, 2)
+        features, action_mask = encode_observation(observation)
+        self.assertEqual(features.shape, (OBSERVATION_SIZE,))
+        self.assertEqual(action_mask.shape, (ActionCodec.SIZE,))
+        self.assertEqual(OBSERVATION_ENCODER_VERSION, "durak-observation-v2")
 
 
 class EncoderCheckpointTests(unittest.TestCase):
     def test_checkpoint_metadata_round_trips(self) -> None:
         metadata = checkpoint_metadata()
-        self.assertEqual(metadata["observation_encoder_version"], 2)
+        self.assertEqual(
+            metadata["observation_encoder_version"], "durak-observation-v2"
+        )
         self.assertEqual(metadata["action_size"], 328)
         validate_checkpoint_metadata(metadata)
 
     def test_old_checkpoint_version_fails_explicitly(self) -> None:
         metadata = checkpoint_metadata()
-        metadata["observation_encoder_version"] = 1
+        metadata["observation_encoder_version"] = "durak-observation-v1"
         with self.assertRaisesRegex(ObservationEncoderCompatibilityError, "Retrain"):
             validate_checkpoint_metadata(metadata)
+
+    def test_load_checkpoint_rejects_v1_before_loading_model_weights(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "old.pt"
+            torch.save({"observation_encoder_version": "durak-observation-v1"}, path)
+            with self.assertRaisesRegex(
+                ObservationEncoderCompatibilityError, "durak-observation-v2"
+            ):
+                load_checkpoint(path)
 
     def test_checkpoint_without_version_fails_explicitly(self) -> None:
         with self.assertRaises(ObservationEncoderCompatibilityError):

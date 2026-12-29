@@ -8,7 +8,7 @@ from .agents import ConservativeAgent, ThrowInAgent
 from .env import DurakEnv
 
 
-def play(seed: int, max_steps: int = 10_000) -> tuple[int | None, int]:
+def play(seed: int, max_steps: int = 800) -> tuple[int | None, int]:
     env = DurakEnv(max_steps=max_steps)
     observations, info = env.reset(seed=seed)
     agents = {0: ThrowInAgent(), 1: ConservativeAgent()}
@@ -31,7 +31,7 @@ def play(seed: int, max_steps: int = 10_000) -> tuple[int | None, int]:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Play a deterministic sample Durak game")
     parser.add_argument("--seed", type=int, default=7)
-    parser.add_argument("--max-steps", type=int, default=10_000)
+    parser.add_argument("--max-steps", type=int, default=800)
     args = parser.parse_args()
     play(args.seed, args.max_steps)
 

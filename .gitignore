@@ -1,0 +1,5 @@
+checkpoints/
+games/
+*.pt
+*.pth
+*.ckpt

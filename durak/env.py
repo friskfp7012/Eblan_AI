@@ -238,7 +238,7 @@ class DurakEnv:
     """
 
     rules: Rules = field(default_factory=Rules)
-    max_steps: int = 10_000
+    max_steps: int = 800
     rng: random.Random = field(default_factory=random.Random, init=False, repr=False)
 
     hands: list[list[Card]] = field(default_factory=lambda: [[], []], init=False)

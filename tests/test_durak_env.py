@@ -469,12 +469,17 @@ class DurakEnvironmentTests(unittest.TestCase):
         )
 
     def test_step_limit_truncates(self) -> None:
-        self.env = DurakEnv(max_steps=1)
+        self.assertEqual(DurakEnv().max_steps, 800)
+        self.assertEqual(DurakEnv(max_steps=900).max_steps, 900)
+        self.env = DurakEnv(max_steps=2)
         self.env.reset(seed=5)
-        action = self.env.legal_actions()[0]
-        _, _, terminated, truncated, _ = self.env.step(action)
+        _, _, terminated, truncated, _ = self.env.step(self.env.legal_actions()[0])
+        self.assertFalse(terminated)
+        self.assertFalse(truncated)
+        _, _, terminated, truncated, _ = self.env.step(self.env.legal_actions()[0])
         self.assertFalse(terminated)
         self.assertTrue(truncated)
+        self.assertEqual(self.env.step_count, 2)
         self.assertEqual(self.env.legal_actions(), ())
 
     def test_seeded_random_games_preserve_all_cards_and_have_legal_turns(self) -> None:
