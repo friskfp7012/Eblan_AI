@@ -44,8 +44,14 @@
 
 ### Установка и запуск
 
-Требуется Python 3.10+; игровая среда использует только стандартную библиотеку.
-Из корня репозитория запустите воспроизводимую партию:
+Требуется Python 3.10+. Установите PyTorch из корня репозитория (pip выберет
+совместимое колесо для вашей Windows/Linux и версии Python):
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+Для воспроизводимой демонстрационной партии:
 
 ```powershell
 python -m durak.example --seed 7
@@ -55,7 +61,28 @@ python -m durak.example --seed 7
 `--max-steps`. Пример печатает открытое состояние стола после каждого действия,
 не раскрывая карты соперника.
 
-Запуск тестов (установка зависимостей не нужна):
+Короткое обучение PPO против смеси встроенных `random`, `conservative` и
+`throw_in` агентов создаёт `checkpoints/durak-ppo.pt`:
+
+```powershell
+python -m durak.train --episodes 10 --seed 7 --checkpoint checkpoints/durak-ppo.pt
+```
+
+Турнир с оценкой win rate, среднего return и длины партии против каждого
+baseline:
+
+```powershell
+python -m durak.evaluate --checkpoint checkpoints/durak-ppo.pt --games 20 --seed 100
+```
+
+Обучение и оценка по умолчанию используют CPU; GPU можно выбрать через
+`--device cuda`, если установлен CUDA-совместимый PyTorch. CPU подходит для
+коротких baseline-запусков; скорость обучения зависит от устройства и длины
+партии. PPO — небольшой on-policy baseline, а не предварительно обученная или
+сильная игровая политика. Сид фиксирует инициализацию сети, перемешивание,
+выбор baseline и действия сети в рамках одного запуска.
+
+Запуск тестов:
 
 ```powershell
 python -m unittest discover -s tests -v
@@ -108,10 +135,24 @@ while not env.terminated and not env.truncated:
 `ThrowInAgent` также использует дешёвые подкидывания и допустимые переводы.
 Агенты получают только observation активного игрока.
 
+### RL baseline
+
+`durak/rl.py` кодирует только наблюдение активного игрока. Вектор признаков
+содержит 36 multi-hot собственной руки, атак и защит, открытый козырь,
+козырную масть, размеры руки соперника и колоды, фазу и роли. Маска действий
+кодируется отдельно в 328 bool значений; masked softmax и argmax исключают
+недопустимые действия до их выбора. Скрытая рука соперника и карты закрытой
+колоды не считываются энкодером. PPO обновляет общую actor-critic политику по
+эпизодам против фиксированных baseline; сторона обучения чередуется по seed.
+Checkpoint сохраняет веса и состояние optimizer, версии encoder/action codec,
+ruleset id, seed и число environment steps.
+
 ### Структура
 
 - `durak/env.py` — типы карт, правила, детерминированная среда, action mask и
   проверка легальности.
 - `durak/agents.py` — простые baseline-агенты.
+- `durak/rl.py` — encoder наблюдения, masked actor-critic, PPO и checkpoint.
+- `durak/train.py` / `durak/evaluate.py` — CLI обучения и baseline-турнира.
 - `durak/example.py` — запускаемый пример партии.
-- `tests/test_durak_env.py` — unit-тесты правил и границ перевода.
+- `tests/` — unit-тесты правил, RL encoder, маски и короткого обучения.

@@ -1,0 +1,47 @@
+"""Train the PPO baseline: ``python -m durak.train --episodes 10``."""
+
+from __future__ import annotations
+
+import argparse
+import json
+
+from .rl import TrainingConfig, train_policy
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train a PPO Durak policy")
+    parser.add_argument("--episodes", type=int, default=100)
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument(
+        "--opponent",
+        choices=("mixed", "random", "conservative", "throw_in"),
+        default="mixed",
+    )
+    parser.add_argument("--max-steps", type=int, default=10_000)
+    parser.add_argument("--checkpoint", default="checkpoints/durak-ppo.pt")
+    parser.add_argument("--device", default="cpu")
+    args = parser.parse_args()
+    config = TrainingConfig(
+        episodes=args.episodes,
+        seed=args.seed,
+        opponent=args.opponent,
+        max_steps=args.max_steps,
+    )
+    _, metadata, returns = train_policy(
+        config, checkpoint=args.checkpoint, device=args.device
+    )
+    print(
+        json.dumps(
+            {
+                **metadata,
+                "episodes": len(returns),
+                "mean_return": sum(returns) / len(returns),
+                "checkpoint": args.checkpoint,
+            },
+            sort_keys=True,
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()
