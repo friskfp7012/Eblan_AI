@@ -27,7 +27,7 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass, field
 from enum import Enum, IntEnum
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 
 class Suit(str, Enum):
@@ -141,6 +141,16 @@ def full_deck() -> tuple[Card, ...]:
 
 _DECK = full_deck()
 _CARD_INDEX = {card: index for index, card in enumerate(_DECK)}
+CARD_COUNT = len(_DECK)
+ALL_CARDS_MASK = (1 << CARD_COUNT) - 1
+
+
+def cards_to_bitmask(cards: Iterable[Card]) -> int:
+    """Encode cards as bits in the stable ``full_deck()`` order."""
+    mask = 0
+    for card in cards:
+        mask |= 1 << _CARD_INDEX[card]
+    return mask
 
 
 def beats(card: Card, target: Card, trump_suit: Suit) -> bool:
@@ -234,6 +244,10 @@ class DurakEnv:
     hands: list[list[Card]] = field(default_factory=lambda: [[], []], init=False)
     draw_pile: list[Card] = field(default_factory=list, init=False)
     discard_pile: list[Card] = field(default_factory=list, init=False)
+    known_opponent_hands: list[set[Card]] = field(
+        default_factory=lambda: [set(), set()], init=False, repr=False
+    )
+    played_cards_history: set[Card] = field(default_factory=set, init=False, repr=False)
     trump_card: Card | None = field(default=None, init=False)
     trump_suit: Suit = field(default=Suit.CLUBS, init=False)
     attacks: list[Card] = field(default_factory=list, init=False)
@@ -296,6 +310,8 @@ class DurakEnv:
         self.hands = dealt
         self.draw_pile = deck
         self.discard_pile = []
+        self.known_opponent_hands = [set(), set()]
+        self.played_cards_history = set()
         self.trump_card = deck[0]
         self.trump_suit = self.trump_card.suit
         self.attacks = []
@@ -458,6 +474,11 @@ class DurakEnv:
 
     def _apply(self, action: Action) -> None:
         hand = self.hands[self.current_player]
+        if action.card is not None:
+            self.played_cards_history.add(action.card)
+            for observer in (0, 1):
+                if self.current_player != observer:
+                    self.known_opponent_hands[observer].discard(action.card)
         if action.kind == ActionKind.ATTACK:
             self._play_from_hand(hand, action.card)
             self.attacks.append(action.card)
@@ -501,6 +522,13 @@ class DurakEnv:
         if take:
             self.hands[round_defender].extend(self.attacks)
             self.hands[round_defender].extend(self.defenses.values())
+            if round_defender in (0, 1):
+                for observer in (0, 1):
+                    if round_defender != observer:
+                        self.known_opponent_hands[observer].update(self.attacks)
+                        self.known_opponent_hands[observer].update(
+                            self.defenses.values()
+                        )
         else:
             self.discard_pile.extend(self.attacks)
             self.discard_pile.extend(self.defenses.values())
@@ -516,7 +544,12 @@ class DurakEnv:
 
     def _draw_to_six(self, player: int) -> None:
         while len(self.hands[player]) < self.rules.hand_size and self.draw_pile:
-            self.hands[player].append(self.draw_pile.pop())
+            card = self.draw_pile.pop()
+            self.hands[player].append(card)
+            if player != 0 and card == self.trump_card:
+                self.known_opponent_hands[0].add(card)
+            if player != 1 and card == self.trump_card:
+                self.known_opponent_hands[1].add(card)
 
     def _check_terminal(self) -> None:
         if self.draw_pile:
@@ -531,6 +564,7 @@ class DurakEnv:
         """Return a privacy-preserving observation for ``player``."""
         if isinstance(player, bool) or not isinstance(player, int) or player not in (0, 1):
             raise ValueError("player must be 0 or 1")
+        accounting = self._card_accounting(player)
         is_current = player == self.current_player and not self.terminated and not self.truncated
         legal = self.legal_actions() if is_current else ()
         mask = [False] * ActionCodec.SIZE
@@ -550,12 +584,93 @@ class DurakEnv:
             "phase": self.phase,
             "attacks": tuple(self.attacks),
             "defenses": tuple(sorted(self.defenses.items())),
+            "card_accounting": accounting,
             "legal_actions": legal,
             "action_mask": tuple(mask),
             "terminated": self.terminated,
             "truncated": self.truncated,
             "winner": self.winner,
         }
+
+    def _card_accounting(self, player: int) -> dict[str, int]:
+        """Return only visible identities and location-agnostic unknown candidates.
+
+        Unknown cards are assigned to the opponent only when the draw pile is
+        empty and the complete 36-card accounting leaves exactly that hand's
+        unknown cards; otherwise hidden deck cards remain indistinguishable.
+        """
+        opponent = 1 - player
+        known_opponent = self.known_opponent_hands[player]
+        table_cards = self.attacks + list(self.defenses.values())
+        known_draw = {self.visible_trump_card} if self.visible_trump_card else set()
+        located = (
+            set(self.hands[player])
+            | known_opponent
+            | set(self.discard_pile)
+            | set(table_cards)
+            | known_draw
+        )
+        unknown_mask = ALL_CARDS_MASK & ~cards_to_bitmask(located)
+        unknown_draw_count = len(self.draw_pile) - len(known_draw)
+        opponent_unknown_count = len(self.hands[opponent]) - len(known_opponent)
+
+        if (
+            unknown_draw_count == 0
+            and opponent_unknown_count >= 0
+            and unknown_mask.bit_count() == opponent_unknown_count
+            and self._has_complete_card_accounting()
+        ):
+            inferred = {
+                card for index, card in enumerate(_DECK) if unknown_mask & (1 << index)
+            }
+            known_opponent.update(inferred)
+            located.update(inferred)
+            unknown_mask = ALL_CARDS_MASK & ~cards_to_bitmask(located)
+            opponent_unknown_count = len(self.hands[opponent]) - len(known_opponent)
+
+        own_hand_mask = cards_to_bitmask(self.hands[player])
+        opponent_known_mask = cards_to_bitmask(known_opponent)
+        discarded_mask = cards_to_bitmask(self.discard_pile)
+        table_mask = cards_to_bitmask(table_cards)
+        known_draw_mask = cards_to_bitmask(known_draw)
+        impossible_mask = own_hand_mask | discarded_mask | table_mask | known_draw_mask
+        visible_mask = (
+            own_hand_mask
+            | opponent_known_mask
+            | discarded_mask
+            | table_mask
+            | known_draw_mask
+        )
+        draw_pile_unknown_mask = unknown_mask if unknown_draw_count > 0 else 0
+        opponent_unknown_mask = unknown_mask if opponent_unknown_count > 0 else 0
+        return {
+            "own_hand_mask": own_hand_mask,
+            "opponent_known_hand_mask": opponent_known_mask,
+            "discarded_mask": discarded_mask,
+            "table_mask": table_mask,
+            "draw_pile_known_mask": known_draw_mask,
+            "draw_pile_unknown_mask": draw_pile_unknown_mask,
+            "opponent_unknown_possible_mask": opponent_unknown_mask,
+            "unknown_mask": unknown_mask,
+            "impossible_by_observation_mask": impossible_mask,
+            "visible_mask": visible_mask,
+            "unavailable_mask": impossible_mask,
+            "played_history_mask": cards_to_bitmask(self.played_cards_history),
+            "opponent_hand_size": len(self.hands[opponent]),
+            "opponent_unknown_count": opponent_unknown_count,
+            "draw_pile_unknown_count": unknown_draw_count,
+        }
+
+    def _has_complete_card_accounting(self) -> bool:
+        cards = (
+            self.hands[0]
+            + self.hands[1]
+            + self.draw_pile
+            + self.discard_pile
+            + self.attacks
+            + list(self.defenses.values())
+        )
+        return len(cards) == CARD_COUNT and set(cards) == set(_DECK)
 
     def _observations(self) -> dict[int, dict[str, Any]]:
         return {player: self.observe(player) for player in (0, 1)}
