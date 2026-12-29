@@ -8,6 +8,9 @@ The environment uses a turn-based, simultaneous-observation API:
 * Only the acting player's observation contains legal actions and a non-empty
   action mask. Each observation contains that player's hand, never the
   opponent's cards.
+* Both players can see the face-up bottom card as ``trump_card`` while it is
+  still in the draw pile; that observation field becomes ``None`` after it is
+  drawn. ``trump_suit`` remains available for the rest of the game.
 
 Attacks can be extended with matching ranks until the attacker closes the
 attack. The defender can beat or take; after each successful defense the
@@ -221,6 +224,7 @@ class DurakEnv:
     hands: list[list[Card]] = field(default_factory=lambda: [[], []], init=False)
     draw_pile: list[Card] = field(default_factory=list, init=False)
     discard_pile: list[Card] = field(default_factory=list, init=False)
+    trump_card: Card | None = field(default=None, init=False)
     trump_suit: Suit = field(default=Suit.CLUBS, init=False)
     attacks: list[Card] = field(default_factory=list, init=False)
     defenses: dict[int, Card] = field(default_factory=dict, init=False)
@@ -239,6 +243,16 @@ class DurakEnv:
     @property
     def defender(self) -> int:
         return 1 - self.attacker
+
+    @property
+    def trump_card_visible(self) -> bool:
+        """Whether the face-up bottom trump card is still in the draw pile."""
+        return self.trump_card is not None and self.trump_card in self.draw_pile
+
+    @property
+    def visible_trump_card(self) -> Card | None:
+        """Return the public face-up card until it is drawn from the deck."""
+        return self.trump_card if self.trump_card_visible else None
 
     def reset(
         self, seed: int | None = None, options: Mapping[str, Any] | None = None
@@ -272,7 +286,8 @@ class DurakEnv:
         self.hands = dealt
         self.draw_pile = deck
         self.discard_pile = []
-        self.trump_suit = deck[0].suit
+        self.trump_card = deck[0]
+        self.trump_suit = self.trump_card.suit
         self.attacks = []
         self.defenses = {}
         self.phase = Phase.ATTACK
@@ -287,6 +302,8 @@ class DurakEnv:
         return self._observations(), {
             "current_player": self.current_player,
             "trump_suit": self.trump_suit,
+            "trump_card": self.visible_trump_card,
+            "trump_card_visible": self.trump_card_visible,
             "ruleset_id": self.rules.ruleset_id,
         }
 
@@ -366,6 +383,8 @@ class DurakEnv:
         ``action`` may be an ``Action`` returned by ``legal_actions`` or a
         fixed-space integer index whose current action-mask entry is true.
         Invalid actions raise ``IllegalActionError`` without mutating state.
+        ``TAKE`` resolves the round immediately, so no throw-in can be added
+        after the defender chooses to take.
         """
         if self.terminated or self.truncated:
             raise RuntimeError("episode has ended; call reset before stepping")
@@ -495,6 +514,8 @@ class DurakEnv:
             "opponent_hand_size": len(self.hands[1 - player]),
             "draw_pile_size": len(self.draw_pile),
             "trump_suit": self.trump_suit,
+            "trump_card": self.visible_trump_card,
+            "trump_card_visible": self.trump_card_visible,
             "attacker": self.attacker,
             "defender": self.defender,
             "current_player": self.current_player,

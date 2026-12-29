@@ -36,9 +36,17 @@ class DurakEnvironmentTests(unittest.TestCase):
     ) -> None:
         used = set(hand0 + hand1)
         remaining = [card for card in full_deck() if card not in used]
+        trump_card = next(card for card in remaining if card.suit == trump)
+        draw_pile = (
+            [trump_card]
+            + [card for card in remaining if card != trump_card][: draw_count - 1]
+            if draw_count
+            else []
+        )
         self.env.hands = [list(hand0), list(hand1)]
-        self.env.draw_pile = remaining[:draw_count]
+        self.env.draw_pile = draw_pile
         self.env.discard_pile = []
+        self.env.trump_card = trump_card
         self.env.trump_suit = trump
         self.env.attacks = []
         self.env.defenses = {}
@@ -66,6 +74,38 @@ class DurakEnvironmentTests(unittest.TestCase):
         self.assertEqual(first.attacker, second.attacker)
         self.assertEqual([len(hand) for hand in first.hands], [6, 6])
         self.assertEqual(len(first.draw_pile), 24)
+
+    def test_face_up_trump_card_is_public_until_it_is_drawn(self) -> None:
+        env = DurakEnv()
+        observations, info = env.reset(seed=70)
+        trump_card = env.trump_card
+
+        self.assertIsNotNone(trump_card)
+        self.assertEqual(env.draw_pile[0], trump_card)
+        self.assertEqual(info["trump_card"], trump_card)
+        self.assertTrue(info["trump_card_visible"])
+        for observation in observations.values():
+            self.assertEqual(observation["trump_card"], trump_card)
+            self.assertTrue(observation["trump_card_visible"])
+            self.assertEqual(observation["trump_suit"], trump_card.suit)
+
+        rng = random.Random(70)
+        while trump_card in env.draw_pile and not env.terminated and not env.truncated:
+            observations, _, _, _, _ = env.step(
+                rng.choice(env.legal_actions()), player=env.current_player
+            )
+            if trump_card in env.draw_pile:
+                for observation in observations.values():
+                    self.assertEqual(observation["trump_card"], trump_card)
+                    self.assertTrue(observation["trump_card_visible"])
+
+        self.assertNotIn(trump_card, env.draw_pile)
+        self.assertFalse(env.trump_card_visible)
+        self.assertIsNone(env.visible_trump_card)
+        for observation in observations.values():
+            self.assertIsNone(observation["trump_card"])
+            self.assertFalse(observation["trump_card_visible"])
+            self.assertEqual(observation["trump_suit"], trump_card.suit)
 
     def test_card_beating_obeys_suit_and_trump(self) -> None:
         self.rig(
@@ -307,6 +347,43 @@ class DurakEnvironmentTests(unittest.TestCase):
         self.assertTrue(terminated)
         self.assertEqual(self.env.winner, 0)
         self.assertEqual(rewards, {0: 1.0, 1: -1.0})
+
+    def test_take_resolves_round_immediately_and_disables_throw_ins(self) -> None:
+        attack = c(Rank.SIX, Suit.CLUBS)
+        throw_in = c(Rank.SIX, Suit.DIAMONDS)
+        self.rig(
+            [attack, throw_in, c(Rank.ACE, Suit.SPADES)],
+            [c(Rank.KING, Suit.CLUBS), c(Rank.QUEEN, Suit.SPADES)],
+            draw_count=4,
+        )
+        self.play(0, Action(ActionKind.ATTACK, attack))
+        self.play(0, Action(ActionKind.CLOSE_ATTACK))
+        self.assertIn(Action(ActionKind.TAKE), self.env.legal_actions())
+
+        _, _, terminated, truncated, _ = self.play(1, Action(ActionKind.TAKE))
+
+        self.assertFalse(terminated)
+        self.assertFalse(truncated)
+        self.assertEqual(self.env.attacks, [])
+        self.assertEqual(self.env.defenses, {})
+        self.assertEqual(self.env.phase, Phase.ATTACK)
+        self.assertEqual(self.env.current_player, 0)
+        legal = self.env.legal_actions()
+        self.assertTrue(legal)
+        self.assertTrue(all(action.kind == ActionKind.ATTACK for action in legal))
+        mask = self.env.action_mask()
+        self.assertFalse(
+            mask[ActionCodec.encode(Action(ActionKind.ADD, throw_in))]
+        )
+        self.assertFalse(
+            mask[ActionCodec.encode(Action(ActionKind.TRANSFER, throw_in))]
+        )
+        before = (list(self.env.hands[0]), list(self.env.attacks), self.env.current_player)
+        with self.assertRaises(IllegalActionError):
+            self.play(0, Action(ActionKind.ADD, throw_in))
+        self.assertEqual(
+            before, (self.env.hands[0], self.env.attacks, self.env.current_player)
+        )
 
     def test_step_limit_truncates(self) -> None:
         self.env = DurakEnv(max_steps=1)
