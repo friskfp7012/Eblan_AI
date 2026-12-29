@@ -38,6 +38,10 @@ class ConservativeAgent:
             raise ValueError("observation has no legal actions for this player")
         phase = observation["phase"]
         trump = observation["trump_suit"]
+        if phase == Phase.TAKING:
+            return next(
+                action for action in actions if action.kind == ActionKind.FINISH_TAKE
+            )
         if phase == Phase.ATTACK:
             attacks = [action for action in actions if action.kind == ActionKind.ATTACK]
             if attacks:
@@ -58,7 +62,19 @@ class ThrowInAgent(ConservativeAgent):
         actions = observation["legal_actions"]
         if not actions:
             raise ValueError("observation has no legal actions for this player")
-        if observation["phase"] != Phase.ATTACK:
+        if observation["phase"] == Phase.TAKING:
+            additions = [
+                action for action in actions if action.kind == ActionKind.ADD
+            ]
+            if additions:
+                return min(
+                    additions,
+                    key=lambda action: _card_cost(action.card, observation["trump_suit"]),
+                )
+            return next(
+                action for action in actions if action.kind == ActionKind.FINISH_TAKE
+            )
+        if observation["phase"] == Phase.DEFEND:
             transfers = [
                 action for action in actions if action.kind == ActionKind.TRANSFER
             ]

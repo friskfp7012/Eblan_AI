@@ -8,12 +8,17 @@ The environment uses a turn-based, simultaneous-observation API:
 * Only the acting player's observation contains legal actions and a non-empty
   action mask. Each observation contains that player's hand, never the
   opponent's cards.
+* Both players can see the face-up bottom card as ``trump_card`` while it is
+  still in the draw pile; that observation field becomes ``None`` after it is
+  drawn. ``trump_suit`` remains available for the rest of the game.
 
 Attacks can be extended with matching ranks until the attacker closes the
 attack. The defender can beat or take; after each successful defense the
-attacker gets another chance to throw in or close. Transfer is only available
-before the first defense, requires a matching rank and enough cards in the new
-defender's hand to accept the enlarged attack, and excludes trump cards unless
+attacker gets another chance to throw in or close. When the defender takes,
+the round enters ``TAKING``: the attacker may continue adding matching cards
+until finishing the take. Transfer is only available before the first defense,
+requires a matching rank and enough cards in the new defender's hand to accept
+the enlarged attack, and excludes trump cards unless
 ``Rules.allow_trump_transfer`` is enabled.
 """
 
@@ -63,6 +68,7 @@ class ActionKind(str, Enum):
     TRANSFER = "transfer"
     DEFEND = "defend"
     TAKE = "take"
+    FINISH_TAKE = "finish_take"
     CLOSE_ATTACK = "close_attack"
     PASS = "pass"
 
@@ -98,6 +104,7 @@ class Action:
 class Phase(str, Enum):
     ATTACK = "attack"
     DEFEND = "defend"
+    TAKING = "taking"
 
 
 @dataclass(frozen=True)
@@ -151,7 +158,8 @@ class ActionCodec:
     """Stable fixed action space; its boolean mask is suitable for RL policies.
 
     Index ranges are ATTACK [0, 36), ADD [36, 72), TRANSFER [72, 108),
-    DEFEND [108, 324), TAKE 324, CLOSE_ATTACK 325, and PASS 326.
+    DEFEND [108, 324), TAKE 324, CLOSE_ATTACK 325, PASS 326, and
+    FINISH_TAKE 327.
     DEFEND encodes ``card_index * 6 + target_index``. The target index refers
     to the current ordered list of attack cards, so the mask must be read from
     the current observation.
@@ -164,7 +172,8 @@ class ActionCodec:
     TAKE_INDEX = 324
     CLOSE_ATTACK_INDEX = 325
     PASS_INDEX = 326
-    SIZE = 327
+    FINISH_TAKE_INDEX = 327
+    SIZE = 328
 
     @classmethod
     def encode(cls, action: Action) -> int:
@@ -182,6 +191,8 @@ class ActionCodec:
             return cls.CLOSE_ATTACK_INDEX
         if action.kind == ActionKind.PASS:
             return cls.PASS_INDEX
+        if action.kind == ActionKind.FINISH_TAKE:
+            return cls.FINISH_TAKE_INDEX
         raise ValueError(f"unsupported action kind: {action.kind}")
 
     @classmethod
@@ -201,7 +212,9 @@ class ActionCodec:
             return Action(ActionKind.TAKE)
         if index == cls.CLOSE_ATTACK_INDEX:
             return Action(ActionKind.CLOSE_ATTACK)
-        return Action(ActionKind.PASS)
+        if index == cls.PASS_INDEX:
+            return Action(ActionKind.PASS)
+        return Action(ActionKind.FINISH_TAKE)
 
 
 @dataclass
@@ -221,6 +234,7 @@ class DurakEnv:
     hands: list[list[Card]] = field(default_factory=lambda: [[], []], init=False)
     draw_pile: list[Card] = field(default_factory=list, init=False)
     discard_pile: list[Card] = field(default_factory=list, init=False)
+    trump_card: Card | None = field(default=None, init=False)
     trump_suit: Suit = field(default=Suit.CLUBS, init=False)
     attacks: list[Card] = field(default_factory=list, init=False)
     defenses: dict[int, Card] = field(default_factory=dict, init=False)
@@ -239,6 +253,16 @@ class DurakEnv:
     @property
     def defender(self) -> int:
         return 1 - self.attacker
+
+    @property
+    def trump_card_visible(self) -> bool:
+        """Whether the face-up bottom trump card is still in the draw pile."""
+        return self.trump_card is not None and self.trump_card in self.draw_pile
+
+    @property
+    def visible_trump_card(self) -> Card | None:
+        """Return the public face-up card until it is drawn from the deck."""
+        return self.trump_card if self.trump_card_visible else None
 
     def reset(
         self, seed: int | None = None, options: Mapping[str, Any] | None = None
@@ -272,7 +296,8 @@ class DurakEnv:
         self.hands = dealt
         self.draw_pile = deck
         self.discard_pile = []
-        self.trump_suit = deck[0].suit
+        self.trump_card = deck[0]
+        self.trump_suit = self.trump_card.suit
         self.attacks = []
         self.defenses = {}
         self.phase = Phase.ATTACK
@@ -287,6 +312,8 @@ class DurakEnv:
         return self._observations(), {
             "current_player": self.current_player,
             "trump_suit": self.trump_suit,
+            "trump_card": self.visible_trump_card,
+            "trump_card_visible": self.trump_card_visible,
             "ruleset_id": self.rules.ruleset_id,
         }
 
@@ -306,6 +333,22 @@ class DurakEnv:
             return ()
         hand = self.hands[self.current_player]
         actions: list[Action] = []
+        if self.phase == Phase.TAKING:
+            actions.append(Action(ActionKind.FINISH_TAKE))
+            capacity = min(
+                self.rules.max_table_cards,
+                len(self.hands[self.defender]) + len(self.defenses),
+            )
+            if len(self.attacks) < capacity:
+                ranks_on_table = {card.rank for card in self.attacks}
+                ranks_on_table.update(card.rank for card in self.defenses.values())
+                actions.extend(
+                    Action(ActionKind.ADD, card)
+                    for card in hand
+                    if card.rank in ranks_on_table
+                )
+            return tuple(actions)
+
         if self.phase == Phase.ATTACK:
             if not self.attacks:
                 return tuple(Action(ActionKind.ATTACK, card) for card in hand)
@@ -320,6 +363,7 @@ class DurakEnv:
                 return tuple(actions)
 
             ranks_on_table = {card.rank for card in self.attacks}
+            ranks_on_table.update(card.rank for card in self.defenses.values())
             actions.extend(
                 Action(ActionKind.ADD, card)
                 for card in hand
@@ -366,6 +410,8 @@ class DurakEnv:
         ``action`` may be an ``Action`` returned by ``legal_actions`` or a
         fixed-space integer index whose current action-mask entry is true.
         Invalid actions raise ``IllegalActionError`` without mutating state.
+        ``TAKE`` enters the ``TAKING`` phase. The attacker may add legal
+        matching cards until choosing ``FINISH_TAKE`` to resolve the round.
         """
         if self.terminated or self.truncated:
             raise RuntimeError("episode has ended; call reset before stepping")
@@ -433,6 +479,9 @@ class DurakEnv:
             self.phase = Phase.ATTACK
             self.current_player = self.attacker
         elif action.kind == ActionKind.TAKE:
+            self.phase = Phase.TAKING
+            self.current_player = self.attacker
+        elif action.kind == ActionKind.FINISH_TAKE:
             self._resolve_round(take=True)
         elif action.kind == ActionKind.PASS:
             self._resolve_round(take=False)
@@ -452,18 +501,16 @@ class DurakEnv:
         if take:
             self.hands[round_defender].extend(self.attacks)
             self.hands[round_defender].extend(self.defenses.values())
-            next_attacker = round_attacker
         else:
             self.discard_pile.extend(self.attacks)
             self.discard_pile.extend(self.defenses.values())
-            next_attacker = round_defender
 
         self.attacks.clear()
         self.defenses.clear()
         self._draw_to_six(round_attacker)
         self._draw_to_six(round_defender)
-        self.attacker = next_attacker
-        self.current_player = next_attacker
+        self.attacker = round_defender
+        self.current_player = round_defender
         self.phase = Phase.ATTACK
         self._check_terminal()
 
@@ -495,6 +542,8 @@ class DurakEnv:
             "opponent_hand_size": len(self.hands[1 - player]),
             "draw_pile_size": len(self.draw_pile),
             "trump_suit": self.trump_suit,
+            "trump_card": self.visible_trump_card,
+            "trump_card_visible": self.trump_card_visible,
             "attacker": self.attacker,
             "defender": self.defender,
             "current_player": self.current_player,
