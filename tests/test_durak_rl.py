@@ -12,6 +12,7 @@ import torch
 from durak import ActionCodec, DurakEnv, Suit
 from durak import evaluate as evaluate_cli
 from durak import example as example_cli
+from durak import play as play_cli
 from durak import train as train_cli
 from durak.rl import (
     ACTION_ENCODER_VERSION,
@@ -27,6 +28,7 @@ from durak.rl import (
     train_policy,
 )
 from durak.evaluate import evaluate_tournament
+from durak.play import play_game
 
 
 class DurakRLTests(unittest.TestCase):
@@ -365,6 +367,65 @@ class DurakRLTests(unittest.TestCase):
             )
             self.assertGreaterEqual(metrics["win_rate"], 0.0)
             self.assertLessEqual(metrics["win_rate"], 1.0)
+
+    def test_play_cli_runs_one_baseline_game_and_prints_public_steps(self):
+        model = PolicyNetwork(hidden_size=16)
+        with tempfile.TemporaryDirectory() as directory:
+            checkpoint = Path(directory) / "model.pt"
+            from durak.rl import save_checkpoint
+
+            save_checkpoint(
+                checkpoint,
+                model,
+                torch.optim.Adam(model.parameters()),
+                seed=1,
+                training_step=0,
+            )
+            output = io.StringIO()
+            with redirect_stdout(output):
+                play_cli.main(
+                    [
+                        "--checkpoint",
+                        str(checkpoint),
+                        "--seed",
+                        "44221",
+                        "--opponent",
+                        "throw_in",
+                        "--model-player",
+                        "0",
+                        "--max-steps",
+                        "3",
+                    ]
+                )
+
+        text = output.getvalue()
+        lines = text.splitlines()
+        self.assertIn("Game seed=44221 | model_player=0 | opponent=throw_in", lines[0])
+        self.assertEqual(len([line for line in lines if line.startswith("Step ")]), 3)
+        self.assertIn("action=", lines[1])
+        self.assertIn("phase=", lines[1])
+        self.assertIn("table=[", lines[1])
+        self.assertIn("winner=None", lines[1])
+        self.assertIn("truncated=False", lines[1])
+        self.assertIn("Result: truncated after 3 steps (limit=3)", lines[-1])
+        self.assertNotIn("opponent_hand", text)
+        self.assertNotIn("opponent cards=", text)
+
+    def test_play_game_supports_each_opponent_and_model_seat(self):
+        for opponent in ("random", "conservative", "throw_in"):
+            output = io.StringIO()
+            winner, truncated, steps = play_game(
+                PolicyNetwork(hidden_size=16),
+                seed=5,
+                opponent=opponent,
+                model_player=1,
+                max_steps=2,
+                output=output,
+            )
+            self.assertIsNone(winner)
+            self.assertTrue(truncated)
+            self.assertEqual(steps, 2)
+            self.assertIn("model_player=1", output.getvalue())
 
 
 if __name__ == "__main__":

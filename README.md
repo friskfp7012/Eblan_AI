@@ -173,24 +173,20 @@ python -m durak.evaluate --checkpoint checkpoints/durak-ppo.pt --games 20 --seed
     Tee-Object -FilePath "logs\eval.log"
 ```
 
-Отдельного CLI-режима для просмотра партии с обученной сетью сейчас нет.
-Доступный `PolicyAgent` можно использовать через Python API, например чтобы
-посмотреть игру детерминированной политикой против встроенного агента:
+Просмотреть одну партию обученной модели против выбранного baseline можно
+через `durak.play`. Команда печатает каждый ход и публичное состояние стола,
+не раскрывая руки игроков:
 
-```python
-from durak import ConservativeAgent, DurakEnv
-from durak.rl import PolicyAgent, load_checkpoint
-
-model, _ = load_checkpoint("checkpoints/durak-ppo.pt")
-agents = {0: PolicyAgent(model, deterministic=True), 1: ConservativeAgent()}
-env = DurakEnv()
-observations, _ = env.reset(seed=7)
-while not env.terminated and not env.truncated:
-    player = env.current_player
-    action = agents[player].act(observations[player])
-    observations, _, _, _, _ = env.step(action, player=player)
-    print(action, env.render())
+```powershell
+python -m durak.play --checkpoint checkpoints/durak-ppo.pt --seed 44221 --opponent throw_in --model-player 0 --max-steps 800
 ```
+
+Обязательный параметр `--checkpoint` указывает файл модели. `--seed` задаёт
+воспроизводимый seed партии (если опустить, будет сгенерирован случайный);
+`--opponent` выбирает `random`, `conservative` или `throw_in` (по умолчанию
+`throw_in`); `--model-player` задаёт сторону модели (`0` или `1`, по умолчанию
+`0`); `--max-steps` ограничивает игру (по умолчанию `800`), а `--device`
+выбирает устройство PyTorch (по умолчанию `cpu`).
 
 ### API среды
 
@@ -257,6 +253,7 @@ ruleset id, seed, число environment steps и завершённых trainin
   проверка легальности.
 - `durak/agents.py` — простые baseline-агенты.
 - `durak/rl.py` — encoder наблюдения, masked actor-critic, PPO и checkpoint.
-- `durak/train.py` / `durak/evaluate.py` — CLI обучения и baseline-турнира.
+- `durak/train.py` / `durak/evaluate.py` / `durak/play.py` — CLI обучения,
+  baseline-турнира и просмотра партии.
 - `durak/example.py` — запускаемый пример партии.
 - `tests/` — unit-тесты правил, RL encoder, маски и короткого обучения.
