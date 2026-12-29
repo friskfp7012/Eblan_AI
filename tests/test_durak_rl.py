@@ -447,6 +447,14 @@ class DurakRLTests(unittest.TestCase):
         self.assertIn("observation", step)
         self.assertIn("hand", step["observation"])
         self.assertNotIn("opponent_hand", step["observation"])
+        self.assertEqual(
+            step["hand_sizes"][str(step["player"])],
+            len(step["observation"]["hand"]),
+        )
+        self.assertEqual(
+            step["hand_sizes"][str(1 - step["player"])],
+            step["observation"]["opponent_hand_size"],
+        )
         self.assertIn("kind", step["action"])
         self.assertIn("card", step["action"])
         self.assertIn("target_index", step["action"])

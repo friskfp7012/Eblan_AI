@@ -215,6 +215,10 @@ def play_game(
             else None
         )
         acting_observation = observations[player]
+        table_before = _serialize_table(env)
+        hand_sizes_before = {
+            str(player_id): len(env.hands[player_id]) for player_id in (0, 1)
+        }
         observations, _, _, _, _ = env.step(action, player=player)
         record["steps"].append(
             {
@@ -222,10 +226,8 @@ def play_game(
                 "player": player,
                 "action": _serialize_action(action, target_card),
                 "phase": phase,
-                "table": _serialize_table(env),
-                "hand_sizes": {
-                    str(player_id): len(env.hands[player_id]) for player_id in (0, 1)
-                },
+                "table": table_before,
+                "hand_sizes": hand_sizes_before,
                 "observation": _serialize_observation(acting_observation),
             }
         )
