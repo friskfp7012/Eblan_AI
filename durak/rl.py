@@ -33,6 +33,7 @@ from .env import (
 
 OBSERVATION_ENCODER_VERSION = "durak-observation-v2"
 ACTION_ENCODER_VERSION = "action-codec-328-v1"
+DEFAULT_SHAPING_SCALE = 0.25
 CARD_FEATURES = CARD_COUNT
 CARD_MASK_FIELDS = (
     "own_hand_mask",
@@ -177,7 +178,7 @@ def position_potential(observation: Mapping[str, Any]) -> float:
             material_difference += quality
         if opponent_mask & bit:
             material_difference -= quality
-    potential = 0.25 * material_difference / (CARD_COUNT * 1.5)
+    potential = material_difference / CARD_COUNT
 
     if observation.get("draw_pile_size") == 0:
         own_count = own_mask.bit_count()
@@ -293,6 +294,7 @@ class EpisodeProgress:
     mean_return: float
     terminal_return: float = 0.0
     cumulative_shaping_reward: float = 0.0
+    mean_abs_shaping_reward: float = 0.0
     total_training_return: float = 0.0
     learning_player: int = 0
     opponent_player: int = 1
@@ -313,7 +315,7 @@ class TrainingConfig:
     update_epochs: int = 4
     entropy_coefficient: float = 0.01
     value_coefficient: float = 0.5
-    shaping_scale: float = 0.05
+    shaping_scale: float = DEFAULT_SHAPING_SCALE
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.shaping_scale) or self.shaping_scale < 0.0:
@@ -338,7 +340,7 @@ def _collect_episode(
     max_steps: int,
     device: torch.device,
     gamma: float = 0.99,
-    shaping_scale: float = 0.05,
+    shaping_scale: float = DEFAULT_SHAPING_SCALE,
 ) -> tuple[dict[str, Any], float, int, str, str]:
     env = DurakEnv(max_steps=max_steps)
     observations, _ = env.reset(seed=seed)
@@ -430,6 +432,12 @@ def _collect_episode(
     trajectory["initial_attacker"] = initial_attacker
     trajectory["terminal_return"] = episode_return
     trajectory["cumulative_shaping_reward"] = sum(trajectory["shaping_rewards"])
+    trajectory["mean_abs_shaping_reward"] = (
+        sum(abs(reward) for reward in trajectory["shaping_rewards"])
+        / len(trajectory["shaping_rewards"])
+        if trajectory["shaping_rewards"]
+        else 0.0
+    )
     trajectory["total_training_return"] = sum(trajectory["rewards"])
     return trajectory, episode_return, env.step_count, chosen_opponent, result
 
@@ -514,7 +522,7 @@ def save_checkpoint(
     training_step: int,
     training_episodes: int = 0,
     ruleset_id: str = DEFAULT_RULESET_ID,
-    shaping_scale: float = 0.05,
+    shaping_scale: float = DEFAULT_SHAPING_SCALE,
 ) -> None:
     """Archive any existing checkpoint, then persist the current training state."""
     checkpoint_path = Path(path)
@@ -607,6 +615,7 @@ def train_policy(
     returns: list[float] = []
     training_returns: list[float] = []
     shaping_returns: list[float] = []
+    mean_abs_shaping_returns: list[float] = []
     training_steps = int(resume_payload.get("training_step", 0)) if resume_payload else 0
     training_episodes = (
         int(resume_payload.get("training_episodes", 0)) if resume_payload else 0
@@ -625,6 +634,9 @@ def train_policy(
         returns.append(episode_return)
         training_returns.append(float(trajectory["total_training_return"]))
         shaping_returns.append(float(trajectory["cumulative_shaping_reward"]))
+        mean_abs_shaping_returns.append(
+            float(trajectory["mean_abs_shaping_reward"])
+        )
         if progress_callback is not None:
             progress_callback(
                 EpisodeProgress(
@@ -638,6 +650,9 @@ def train_policy(
                     terminal_return=float(trajectory["terminal_return"]),
                     cumulative_shaping_reward=float(
                         trajectory["cumulative_shaping_reward"]
+                    ),
+                    mean_abs_shaping_reward=float(
+                        trajectory["mean_abs_shaping_reward"]
                     ),
                     total_training_return=float(trajectory["total_training_return"]),
                     learning_player=int(trajectory["learning_player"]),
@@ -666,6 +681,8 @@ def train_policy(
         "ruleset_id": DEFAULT_RULESET_ID,
         "shaping_scale": config.shaping_scale,
         "mean_cumulative_shaping_reward": sum(shaping_returns) / len(shaping_returns),
+        "mean_abs_shaping_reward": sum(mean_abs_shaping_returns)
+        / len(mean_abs_shaping_returns),
         "mean_total_training_return": sum(training_returns) / len(training_returns),
         **checkpoint_metadata(),
     }

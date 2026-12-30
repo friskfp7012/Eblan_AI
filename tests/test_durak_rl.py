@@ -17,6 +17,7 @@ from durak import play as play_cli
 from durak import train as train_cli
 from durak.rl import (
     ACTION_ENCODER_VERSION,
+    DEFAULT_SHAPING_SCALE,
     EpisodeProgress,
     FEATURE_SIZE,
     OBSERVATION_ENCODER_VERSION,
@@ -56,6 +57,7 @@ class DurakRLTests(unittest.TestCase):
                     "ruleset_id": "rules",
                     "mean_total_training_return": 0.0,
                     "mean_cumulative_shaping_reward": 0.0,
+                    "mean_abs_shaping_reward": 0.0,
                     "observation_encoder_version": "obs-v1",
                     "action_encoder_version": "act-v1",
                 },
@@ -123,6 +125,7 @@ class DurakRLTests(unittest.TestCase):
             "ruleset_id": "rules",
             "mean_total_training_return": 0.0,
             "mean_cumulative_shaping_reward": 0.0,
+            "mean_abs_shaping_reward": 0.0,
             "observation_encoder_version": "obs-v1",
             "action_encoder_version": "act-v1",
         }
@@ -153,6 +156,7 @@ class DurakRLTests(unittest.TestCase):
             "ruleset_id": "rules",
             "mean_total_training_return": 0.0,
             "mean_cumulative_shaping_reward": 0.0,
+            "mean_abs_shaping_reward": 0.0,
             "observation_encoder_version": "obs-v1",
             "action_encoder_version": "act-v1",
         }
@@ -167,7 +171,9 @@ class DurakRLTests(unittest.TestCase):
         randbits.assert_not_called()
         self.assertEqual(train_policy.call_args.args[0].seed, 42)
         self.assertFalse(train_policy.call_args.kwargs["resume"])
-        self.assertEqual(train_policy.call_args.args[0].shaping_scale, 0.05)
+        self.assertEqual(
+            train_policy.call_args.args[0].shaping_scale, DEFAULT_SHAPING_SCALE
+        )
 
         with patch.object(
             train_cli,
@@ -197,6 +203,7 @@ class DurakRLTests(unittest.TestCase):
             "ruleset_id": "rules",
             "mean_total_training_return": 1.1,
             "mean_cumulative_shaping_reward": 0.1,
+            "mean_abs_shaping_reward": 0.005,
             "observation_encoder_version": "obs-v1",
             "action_encoder_version": "act-v1",
         }
@@ -214,6 +221,7 @@ class DurakRLTests(unittest.TestCase):
                         mean_return=0.25,
                         terminal_return=1.0,
                         cumulative_shaping_reward=0.1,
+                        mean_abs_shaping_reward=0.005,
                         total_training_return=1.1,
                         learning_player=1,
                         opponent_player=0,
@@ -231,6 +239,7 @@ class DurakRLTests(unittest.TestCase):
                 lines[0],
                 "Episode 2/5 | steps=30 | opponent=throw_in | result=win"
                 " | terminal_return=1.00 | cumulative_shaping_reward=0.100"
+                " | mean_abs_shaping_reward=0.00500"
                 " | training_return=1.100 | mean_return=0.25"
                 " | roles=policy:1,opponent:0,initial_attacker:0",
             )
@@ -309,6 +318,7 @@ class DurakRLTests(unittest.TestCase):
             metadata["observation_encoder_version"], OBSERVATION_ENCODER_VERSION
         )
         self.assertEqual(metadata["action_encoder_version"], ACTION_ENCODER_VERSION)
+        self.assertEqual(metadata["shaping_scale"], DEFAULT_SHAPING_SCALE)
 
     def test_smoke_training_is_seed_reproducible_and_saves_checkpoint(self):
         config = TrainingConfig(
@@ -336,6 +346,11 @@ class DurakRLTests(unittest.TestCase):
         self.assertEqual(progress[0].steps, metadata["training_step"])
         self.assertEqual(progress[0].episode_return, returns[0])
         self.assertEqual(progress[0].mean_return, returns[0])
+        self.assertGreaterEqual(progress[0].mean_abs_shaping_reward, 0.0)
+        self.assertAlmostEqual(
+            metadata["mean_abs_shaping_reward"],
+            progress[0].mean_abs_shaping_reward,
+        )
         self.assertIn(progress[0].result, {"win", "loss", "draw", "truncated"})
         self.assertEqual(metadata["seed"], 22)
         self.assertGreater(metadata["training_step"], 0)

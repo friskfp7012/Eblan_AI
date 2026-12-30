@@ -114,21 +114,23 @@ python -m durak.train --episodes 10 --seed 7 --fresh
 - `--progress` — показывать прогресс после каждой партии; включён по умолчанию;
 - `--no-progress` — отключить строки прогресса и оставить только итоговый JSON;
 - `--fresh` — игнорировать текущий checkpoint и обучать новую политику.
-- `--shaping-scale X` — масштаб potential-based подсказки (по умолчанию `0.05`);
+- `--shaping-scale X` — масштаб potential-based подсказки (по умолчанию `0.25`);
 - `--no-shaping` или `--shaping-scale 0` — отключить подсказки.
 
 После завершения каждой партии CLI печатает одну строку и сразу сбрасывает
 буфер вывода (`flush`); ходы внутри партии отдельно не логируются:
 
 ```text
-Episode 10/1000 | steps=... | opponent=random | result=win | return=1.00 | mean_return=0.20
+Episode 10/100 | steps=... | opponent=random | result=win | terminal_return=1.00 | cumulative_shaping_reward=... | mean_abs_shaping_reward=0.00500 | training_return=... | mean_return=0.20 | roles=...
 ```
 
 В строке прогресса `terminal_return` — только исход партии (`+1` победа,
 `0` ничья/ограничение шагов, `-1` поражение); `cumulative_shaping_reward` —
 сумма подсказок, а `training_return` — их сумма вместе с терминальным исходом.
 `mean_return` остаётся средним чистым терминальным исходом, без shaping. Строка
-также показывает learner/opponent и первого атакующего. После прогресса
+также показывает `mean_abs_shaping_reward` на один переход решения learner,
+learner/opponent и первого атакующего. При обычном изменении потенциала около
+`0.02` default scale `0.25` даёт примерно `0.005` за переход. После прогресса
 печатается итоговая JSON-строка; для скриптов, которым нужен только JSON,
 используйте `--no-progress`. Например:
 
@@ -162,6 +164,17 @@ potential-based reward:
 F(s, s') = shaping_scale * (gamma * Phi(s') - Phi(s))
 ```
 
+Чтобы сделать подсказку заметной, default scale повышен с `0.05` до `0.25`
+(5x), а нормировка материальной части потенциала изменена с
+`0.25 * material_difference / (36 * 1.5)` на
+`material_difference / 36` (6x). Формула PBRS и bound потенциала `|Phi| <= 0.35`
+не меняются. Тест на типичном изменении `Phi: 0 -> 0.75/36` даёт `+0.00516`,
+обратное изменение — `-0.00521`; тестовый seeded rollout из 10 полных партий
+дал среднее по эпизодам `mean_abs_shaping_reward=0.00446`. Верхняя граница
+одного shaping reward — `0.25 * (1 + 0.99) * 0.35 = 0.174125`; обычные переходы
+намного меньше, а terminal исход остаётся `±1`. Возросший shaping сам по себе
+не гарантирует улучшения win rate.
+
 `gamma` совпадает с PPO discount, а решение learner является шагом времени PPO:
 ход соперника — часть перехода между решениями, не отдельный источник бонуса.
 На `terminated` следующий потенциал равен нулю, поэтому shaping не меняет
@@ -176,10 +189,24 @@ Seed определяет инициализацию/случайные выбо
 checkpoint и настройках. В JSON `mean_return` — средняя итоговая награда
 обучаемой стороны за эпизод этого запуска: обычно от `-1` до `1`; это не
 турнирный win rate. Отдельные `mean_terminal_return`,
-`mean_cumulative_shaping_reward` и `mean_total_training_return` позволяют
-различать исходы и обучающий сигнал. `checkpoint` — сохранённое состояние
-модели и optimizer, а не журнал обучения. В вывод также входят seed, число
-эпизодов текущего запуска, накопленные счётчики и путь checkpoint.
+`mean_cumulative_shaping_reward`, `mean_abs_shaping_reward` и
+`mean_total_training_return` позволяют различать исходы и обучающий сигнал.
+`checkpoint` — сохранённое состояние модели и optimizer, а не журнал обучения.
+В вывод также входят seed, число эпизодов текущего запуска, накопленные
+счётчики и путь checkpoint.
+
+Для A/B-сравнения запустите оба режима с одной исходной копией checkpoint, но
+сохраняйте продолжения в разные файлы:
+
+```powershell
+Copy-Item checkpoints\durak-ppo.pt $env:TEMP\durak-ab-base.pt
+Copy-Item checkpoints\durak-ppo.pt $env:TEMP\durak-ab-shaped.pt
+python -m durak.train --checkpoint $env:TEMP\durak-ab-base.pt --episodes 100 --seed 7 --no-shaping
+python -m durak.train --checkpoint $env:TEMP\durak-ab-shaped.pt --episodes 100 --seed 7
+```
+
+Это удерживает исходную политику и seed одинаковыми, но не обещает, что shaping
+обязательно повысит win rate.
 
 #### Оценка checkpoint
 

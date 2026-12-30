@@ -5,6 +5,7 @@ import torch
 
 from durak import Action, ActionKind, Card, DurakEnv, Phase, Rank, Suit, full_deck
 from durak.rl import (
+    DEFAULT_SHAPING_SCALE,
     PolicyNetwork,
     TrainingConfig,
     _collect_episode,
@@ -35,19 +36,37 @@ class PotentialRewardShapingTests(unittest.TestCase):
         self.assertGreater(position_potential(strong), position_potential(weak))
 
     def test_positive_and_negative_potential_changes_shape_with_expected_sign(self) -> None:
-        kwargs = {"gamma": 0.99, "scale": 0.05}
-        self.assertGreater(
-            potential_shaping_reward(0.0, 0.2, **kwargs),
-            0.0,
+        observation = copy.deepcopy(self.observation)
+        queen_of_clubs = next(
+            card
+            for card in full_deck()
+            if card.rank == Rank.QUEEN and card.suit == Suit.CLUBS
         )
-        self.assertLess(
-            potential_shaping_reward(0.2, 0.0, **kwargs),
-            0.0,
+        observation["card_accounting"]["own_hand_mask"] = 0
+        observation["card_accounting"]["opponent_known_hand_mask"] = 0
+        baseline = position_potential(observation)
+        observation["card_accounting"]["own_hand_mask"] = 1 << full_deck().index(
+            queen_of_clubs
         )
+        improved = position_potential(observation)
+        positive = potential_shaping_reward(
+            baseline, improved, gamma=0.99, scale=DEFAULT_SHAPING_SCALE
+        )
+        negative = potential_shaping_reward(
+            improved, baseline, gamma=0.99, scale=DEFAULT_SHAPING_SCALE
+        )
+
+        self.assertAlmostEqual(improved, 0.75 / 36)
+        self.assertGreater(positive, 0.0)
+        self.assertGreaterEqual(positive, 0.005)
+        self.assertLessEqual(positive, 0.01)
+        self.assertLess(negative, 0.0)
+        self.assertGreaterEqual(abs(negative), 0.005)
+        self.assertLessEqual(abs(negative), 0.01)
 
     def test_discounted_closed_loop_cannot_farm_potential_reward(self) -> None:
         gamma = 0.99
-        scale = 0.05
+        scale = DEFAULT_SHAPING_SCALE
         start, intermediate = 0.12, -0.08
         direct = potential_shaping_reward(
             start, 0.0, gamma=gamma, scale=scale, terminated=True
@@ -70,12 +89,12 @@ class PotentialRewardShapingTests(unittest.TestCase):
         self.assertAlmostEqual(discounted_loop, direct, places=7)
 
     def test_terminated_and_truncated_boundaries_zero_next_potential(self) -> None:
-        expected = 0.05 * (0.99 * 0.0 - 0.2)
+        expected = DEFAULT_SHAPING_SCALE * (0.99 * 0.0 - 0.2)
         terminated = potential_shaping_reward(
-            0.2, 0.35, gamma=0.99, scale=0.05, terminated=True
+            0.2, 0.35, gamma=0.99, scale=DEFAULT_SHAPING_SCALE, terminated=True
         )
         truncated = potential_shaping_reward(
-            0.2, 0.35, gamma=0.99, scale=0.05, truncated=True
+            0.2, 0.35, gamma=0.99, scale=DEFAULT_SHAPING_SCALE, truncated=True
         )
         self.assertAlmostEqual(terminated, expected)
         self.assertAlmostEqual(truncated, expected)
@@ -103,17 +122,14 @@ class PotentialRewardShapingTests(unittest.TestCase):
         self.assertEqual(updated, observation)
         self.assertEqual(position_potential(updated), before)
 
-    def test_potential_stays_bounded_and_scale_keeps_signal_small(self) -> None:
+    def test_potential_and_unclipped_reward_have_explicit_worst_case_bounds(self) -> None:
         maximum = position_potential(self.observation)
         self.assertLessEqual(abs(maximum), 0.35)
-        self.assertLessEqual(
-            abs(
-                potential_shaping_reward(
-                    -0.35, 0.35, gamma=0.99, scale=0.05
-                )
-            ),
-            0.035,
+        worst_case = potential_shaping_reward(
+            -0.35, 0.35, gamma=0.99, scale=DEFAULT_SHAPING_SCALE
         )
+        self.assertAlmostEqual(worst_case, 0.174125)
+        self.assertLess(abs(worst_case), 1.0)
 
     def test_zero_scale_preserves_terminal_only_rollout_rewards(self) -> None:
         model = PolicyNetwork(hidden_size=16)
@@ -202,7 +218,7 @@ class PotentialRewardShapingTests(unittest.TestCase):
                     max_steps=70,
                     device=torch.device("cpu"),
                     gamma=0.99,
-                    shaping_scale=0.05,
+                    shaping_scale=DEFAULT_SHAPING_SCALE,
                 )[0]
             )
         first, second = trajectories
@@ -211,12 +227,17 @@ class PotentialRewardShapingTests(unittest.TestCase):
         self.assertEqual(first["shaping_rewards"], second["shaping_rewards"])
         self.assertEqual(first["terminal_rewards"], second["terminal_rewards"])
         expected_shaping = [
-            0.05 * (0.99 * first["potentials"][index + 1] - first["potentials"][index])
+            DEFAULT_SHAPING_SCALE
+            * (0.99 * first["potentials"][index + 1] - first["potentials"][index])
             for index in range(len(first["potentials"]) - 1)
         ]
-        expected_shaping.append(-0.05 * first["potentials"][-1])
+        expected_shaping.append(-DEFAULT_SHAPING_SCALE * first["potentials"][-1])
         for actual, expected in zip(first["shaping_rewards"], expected_shaping):
             self.assertAlmostEqual(actual, expected)
+        self.assertAlmostEqual(
+            first["mean_abs_shaping_reward"],
+            sum(abs(value) for value in expected_shaping) / len(expected_shaping),
+        )
         self.assertEqual(first["learning_player"], 32 % 2)
         self.assertEqual(first["opponent_player"], 1 - first["learning_player"])
 
@@ -229,7 +250,7 @@ class PotentialRewardShapingTests(unittest.TestCase):
             opponent_name="random",
             max_steps=20,
             device=torch.device("cpu"),
-            shaping_scale=0.05,
+            shaping_scale=DEFAULT_SHAPING_SCALE,
         )
 
         self.assertEqual(result, "truncated")
@@ -238,12 +259,12 @@ class PotentialRewardShapingTests(unittest.TestCase):
         self.assertEqual(sum(trajectory["terminal_rewards"]), 0.0)
         self.assertAlmostEqual(
             trajectory["shaping_rewards"][-1],
-            -0.05 * trajectory["potentials"][-1],
+            -DEFAULT_SHAPING_SCALE * trajectory["potentials"][-1],
         )
         self.assertAlmostEqual(trajectory["total_training_return"], sum(trajectory["rewards"]))
 
     def test_training_config_default_scale_and_invalid_scale(self) -> None:
-        self.assertEqual(TrainingConfig().shaping_scale, 0.05)
+        self.assertEqual(TrainingConfig().shaping_scale, DEFAULT_SHAPING_SCALE)
         with self.assertRaisesRegex(ValueError, "shaping_scale"):
             TrainingConfig(shaping_scale=-0.1)
 

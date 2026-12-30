@@ -7,7 +7,7 @@ import json
 import secrets
 from typing import Sequence
 
-from .rl import EpisodeProgress, TrainingConfig, train_policy
+from .rl import DEFAULT_SHAPING_SCALE, EpisodeProgress, TrainingConfig, train_policy
 
 
 def resolve_seed(seed: int | None) -> int:
@@ -23,6 +23,7 @@ def _print_progress(progress: EpisodeProgress) -> None:
         f" | result={progress.result}"
         f" | terminal_return={progress.terminal_return:.2f}"
         f" | cumulative_shaping_reward={progress.cumulative_shaping_reward:.3f}"
+        f" | mean_abs_shaping_reward={progress.mean_abs_shaping_reward:.5f}"
         f" | training_return={progress.total_training_return:.3f}"
         f" | mean_return={progress.mean_return:.2f}"
         f" | roles=policy:{progress.learning_player},opponent:{progress.opponent_player},"
@@ -44,8 +45,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--shaping-scale",
         type=float,
-        default=0.05,
-        help="scale for potential-based shaping rewards (default: 0.05)",
+        default=DEFAULT_SHAPING_SCALE,
+        help=f"scale for potential-based shaping rewards (default: {DEFAULT_SHAPING_SCALE})",
     )
     parser.add_argument(
         "--no-shaping",
@@ -95,6 +96,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 "mean_cumulative_shaping_reward": metadata[
                     "mean_cumulative_shaping_reward"
                 ],
+                "mean_abs_shaping_reward": metadata["mean_abs_shaping_reward"],
                 "checkpoint": args.checkpoint,
             },
             sort_keys=True,
