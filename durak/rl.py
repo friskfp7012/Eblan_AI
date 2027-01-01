@@ -34,6 +34,7 @@ from .env import (
 OBSERVATION_ENCODER_VERSION = "durak-observation-v2"
 ACTION_ENCODER_VERSION = "action-codec-328-v1"
 DEFAULT_SHAPING_SCALE = 0.25
+DEFAULT_TRAINING_BATCH_SIZE = 32
 CARD_FEATURES = CARD_COUNT
 CARD_MASK_FIELDS = (
     "own_hand_mask",
@@ -316,8 +317,15 @@ class TrainingConfig:
     entropy_coefficient: float = 0.01
     value_coefficient: float = 0.5
     shaping_scale: float = DEFAULT_SHAPING_SCALE
+    batch_size: int = DEFAULT_TRAINING_BATCH_SIZE
 
     def __post_init__(self) -> None:
+        if (
+            isinstance(self.batch_size, bool)
+            or not isinstance(self.batch_size, int)
+            or self.batch_size <= 0
+        ):
+            raise ValueError("batch_size must be positive")
         if not math.isfinite(self.shaping_scale) or self.shaping_scale < 0.0:
             raise ValueError("shaping_scale must be a finite non-negative number")
 
@@ -458,31 +466,9 @@ def _ppo_update(
     old_log_probs = torch.stack([value for item in valid for value in item["log_probs"]]).to(device)
     old_values = torch.stack([value for item in valid for value in item["values"]]).to(device)
 
-    advantages: list[torch.Tensor] = []
-    returns: list[torch.Tensor] = []
-    for item in valid:
-        gae = torch.tensor(0.0)
-        item_advantages: list[torch.Tensor] = []
-        item_returns: list[torch.Tensor] = []
-        for index in reversed(range(len(item["rewards"]))):
-            next_value = (
-                item["values"][index + 1]
-                if index + 1 < len(item["values"])
-                else torch.tensor(0.0)
-            )
-            delta = (
-                item["rewards"][index]
-                + config.gamma * next_value
-                - item["values"][index]
-            )
-            gae = delta + config.gamma * config.gae_lambda * gae
-            item_advantages.append(gae)
-            item_returns.append(gae + item["values"][index])
-        advantages.extend(reversed(item_advantages))
-        returns.extend(reversed(item_returns))
-
-    advantage_tensor = torch.stack(advantages).to(device)
-    return_tensor = torch.stack(returns).to(device)
+    advantage_tensor, return_tensor = _compute_gae_targets(valid, config)
+    advantage_tensor = advantage_tensor.to(device)
+    return_tensor = return_tensor.to(device)
     if advantage_tensor.numel() > 1:
         advantage_tensor = (advantage_tensor - advantage_tensor.mean()) / (
             advantage_tensor.std(unbiased=False) + 1e-8
@@ -513,6 +499,35 @@ def _ppo_update(
         optimizer.step()
 
 
+def _compute_gae_targets(
+    trajectories: list[dict[str, Any]], config: TrainingConfig
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Compute GAE independently per episode, then concatenate its targets."""
+    advantages: list[torch.Tensor] = []
+    returns: list[torch.Tensor] = []
+    for trajectory in trajectories:
+        gae = torch.tensor(0.0)
+        item_advantages: list[torch.Tensor] = []
+        item_returns: list[torch.Tensor] = []
+        for index in reversed(range(len(trajectory["rewards"]))):
+            next_value = (
+                trajectory["values"][index + 1]
+                if index + 1 < len(trajectory["values"])
+                else torch.tensor(0.0)
+            )
+            delta = (
+                trajectory["rewards"][index]
+                + config.gamma * next_value
+                - trajectory["values"][index]
+            )
+            gae = delta + config.gamma * config.gae_lambda * gae
+            item_advantages.append(gae)
+            item_returns.append(gae + trajectory["values"][index])
+        advantages.extend(reversed(item_advantages))
+        returns.extend(reversed(item_returns))
+    return torch.stack(advantages), torch.stack(returns)
+
+
 def save_checkpoint(
     path: str | Path,
     model: PolicyNetwork,
@@ -521,6 +536,7 @@ def save_checkpoint(
     seed: int,
     training_step: int,
     training_episodes: int = 0,
+    training_updates: int = 0,
     ruleset_id: str = DEFAULT_RULESET_ID,
     shaping_scale: float = DEFAULT_SHAPING_SCALE,
 ) -> None:
@@ -548,6 +564,7 @@ def save_checkpoint(
         "seed": seed,
         "training_step": training_step,
         "training_episodes": training_episodes,
+        "training_updates": training_updates,
         "shaping_scale": shaping_scale,
     }
     temporary_path: str | None = None
@@ -620,10 +637,21 @@ def train_policy(
     training_episodes = (
         int(resume_payload.get("training_episodes", 0)) if resume_payload else 0
     )
+    training_updates = (
+        int(
+            resume_payload.get(
+                "training_updates", resume_payload.get("training_episodes", 0)
+            )
+        )
+        if resume_payload
+        else 0
+    )
+    updates_this_run = 0
+    batch: list[dict[str, Any]] = []
     for episode in range(config.episodes):
         trajectory, episode_return, steps, opponent, result = _collect_episode(
             model,
-            seed=config.seed + episode,
+            seed=config.seed + training_episodes + episode,
             opponent_name=config.opponent,
             max_steps=config.max_steps,
             device=target_device,
@@ -660,7 +688,16 @@ def train_policy(
                     initial_attacker=int(trajectory["initial_attacker"]),
                 )
             )
-        _ppo_update(model, optimizer, [trajectory], config, target_device)
+        batch.append(trajectory)
+        if len(batch) == config.batch_size:
+            _ppo_update(model, optimizer, batch, config, target_device)
+            training_updates += 1
+            updates_this_run += 1
+            batch = []
+    if batch:
+        _ppo_update(model, optimizer, batch, config, target_device)
+        training_updates += 1
+        updates_this_run += 1
     training_episodes += config.episodes
     if checkpoint_path is not None:
         save_checkpoint(
@@ -670,6 +707,7 @@ def train_policy(
             seed=config.seed,
             training_step=training_steps,
             training_episodes=training_episodes,
+            training_updates=training_updates,
             ruleset_id=DEFAULT_RULESET_ID,
             shaping_scale=config.shaping_scale,
         )
@@ -677,6 +715,8 @@ def train_policy(
         "seed": config.seed,
         "training_step": training_steps,
         "training_episodes": training_episodes,
+        "training_updates": training_updates,
+        "updates_this_run": updates_this_run,
         "resumed": resume_payload is not None,
         "ruleset_id": DEFAULT_RULESET_ID,
         "shaping_scale": config.shaping_scale,

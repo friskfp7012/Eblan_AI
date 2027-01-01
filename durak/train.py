@@ -7,7 +7,13 @@ import json
 import secrets
 from typing import Sequence
 
-from .rl import DEFAULT_SHAPING_SCALE, EpisodeProgress, TrainingConfig, train_policy
+from .rl import (
+    DEFAULT_SHAPING_SCALE,
+    DEFAULT_TRAINING_BATCH_SIZE,
+    EpisodeProgress,
+    TrainingConfig,
+    train_policy,
+)
 
 
 def resolve_seed(seed: int | None) -> int:
@@ -35,6 +41,15 @@ def _print_progress(progress: EpisodeProgress) -> None:
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Train a PPO Durak policy")
     parser.add_argument("--episodes", type=int, default=100)
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=DEFAULT_TRAINING_BATCH_SIZE,
+        help=(
+            "completed episodes collected under one policy before a PPO update "
+            f"(default: {DEFAULT_TRAINING_BATCH_SIZE})"
+        ),
+    )
     parser.add_argument("--seed", type=int, help="reproducible run seed (default: random)")
     parser.add_argument(
         "--opponent",
@@ -72,6 +87,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     seed = resolve_seed(args.seed)
     config = TrainingConfig(
         episodes=args.episodes,
+        batch_size=args.batch_size,
         seed=seed,
         opponent=args.opponent,
         max_steps=args.max_steps,

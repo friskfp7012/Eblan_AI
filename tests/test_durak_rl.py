@@ -18,12 +18,14 @@ from durak import train as train_cli
 from durak.rl import (
     ACTION_ENCODER_VERSION,
     DEFAULT_SHAPING_SCALE,
+    DEFAULT_TRAINING_BATCH_SIZE,
     EpisodeProgress,
     FEATURE_SIZE,
     OBSERVATION_ENCODER_VERSION,
     PolicyAgent,
     PolicyNetwork,
     TrainingConfig,
+    _compute_gae_targets,
     encode_observation,
     load_checkpoint,
     masked_softmax,
@@ -36,6 +38,7 @@ from durak.play import GAME_FORMAT_VERSION, play_game, save_game_record
 class DurakRLTests(unittest.TestCase):
     def test_api_and_cli_max_steps_defaults_and_overrides(self):
         self.assertEqual(TrainingConfig().max_steps, 800)
+        self.assertEqual(TrainingConfig().batch_size, DEFAULT_TRAINING_BATCH_SIZE)
         evaluation_default = inspect.signature(
             evaluate_cli.evaluate_tournament
         ).parameters["max_steps"].default
@@ -67,10 +70,24 @@ class DurakRLTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 train_cli.main(["--seed", "1", "--episodes", "1"])
                 self.assertEqual(train_policy.call_args.args[0].max_steps, 800)
+                self.assertEqual(
+                    train_policy.call_args.args[0].batch_size,
+                    DEFAULT_TRAINING_BATCH_SIZE,
+                )
                 train_cli.main(
-                    ["--seed", "1", "--episodes", "1", "--max-steps", "1200"]
+                    [
+                        "--seed",
+                        "1",
+                        "--episodes",
+                        "1",
+                        "--max-steps",
+                        "1200",
+                        "--batch-size",
+                        "7",
+                    ]
                 )
                 self.assertEqual(train_policy.call_args.args[0].max_steps, 1200)
+                self.assertEqual(train_policy.call_args.args[0].batch_size, 7)
 
         with patch.object(example_cli, "play") as play:
             with patch("sys.argv", ["durak.example"]):
@@ -319,13 +336,15 @@ class DurakRLTests(unittest.TestCase):
         )
         self.assertEqual(metadata["action_encoder_version"], ACTION_ENCODER_VERSION)
         self.assertEqual(metadata["shaping_scale"], DEFAULT_SHAPING_SCALE)
+        self.assertEqual(metadata["training_updates"], 0)
 
     def test_smoke_training_is_seed_reproducible_and_saves_checkpoint(self):
         config = TrainingConfig(
-            episodes=1,
+            episodes=3,
+            batch_size=2,
             seed=22,
             opponent="conservative",
-            max_steps=1_000,
+            max_steps=100,
             hidden_size=16,
             update_epochs=1,
         )
@@ -338,27 +357,85 @@ class DurakRLTests(unittest.TestCase):
             self.assertTrue(path.is_file())
             second, _, _ = train_policy(config)
             restored, saved = load_checkpoint(path)
-        self.assertEqual(len(returns), 1)
-        self.assertEqual(len(progress), 1)
+        self.assertEqual(len(returns), 3)
+        self.assertEqual(len(progress), 3)
         self.assertEqual(progress[0].episode, 1)
-        self.assertEqual(progress[0].total_episodes, 1)
+        self.assertEqual(progress[0].total_episodes, 3)
         self.assertEqual(progress[0].opponent, "conservative")
-        self.assertEqual(progress[0].steps, metadata["training_step"])
+        self.assertEqual(sum(item.steps for item in progress), metadata["training_step"])
         self.assertEqual(progress[0].episode_return, returns[0])
         self.assertEqual(progress[0].mean_return, returns[0])
         self.assertGreaterEqual(progress[0].mean_abs_shaping_reward, 0.0)
         self.assertAlmostEqual(
             metadata["mean_abs_shaping_reward"],
-            progress[0].mean_abs_shaping_reward,
+            sum(item.mean_abs_shaping_reward for item in progress) / len(progress),
         )
         self.assertIn(progress[0].result, {"win", "loss", "draw", "truncated"})
         self.assertEqual(metadata["seed"], 22)
         self.assertGreater(metadata["training_step"], 0)
+        self.assertEqual(metadata["updates_this_run"], 2)
+        self.assertEqual(metadata["training_updates"], 2)
         for first_param, second_param in zip(first.parameters(), second.parameters()):
             self.assertTrue(torch.equal(first_param, second_param))
         for expected, actual in zip(first.parameters(), restored.parameters()):
             self.assertTrue(torch.equal(expected, actual))
         self.assertEqual(saved["training_step"], metadata["training_step"])
+
+    def test_training_updates_exact_batches_and_final_partial_batch(self):
+        config = TrainingConfig(
+            episodes=33,
+            batch_size=32,
+            seed=51,
+            hidden_size=8,
+            update_epochs=1,
+        )
+        collected_seeds = []
+        update_events = []
+
+        def fake_collect(model, *, seed, **kwargs):
+            collected_seeds.append(seed)
+            return (
+                {
+                    "actions": [0],
+                    "total_training_return": 0.0,
+                    "cumulative_shaping_reward": 0.0,
+                    "mean_abs_shaping_reward": 0.0,
+                    "terminal_return": 0.0,
+                },
+                0.0,
+                1,
+                "random",
+                "draw",
+            )
+
+        def record_update(model, optimizer, trajectories, update_config, device):
+            update_events.append((len(collected_seeds), len(trajectories)))
+
+        with patch("durak.rl._collect_episode", side_effect=fake_collect):
+            with patch("durak.rl._ppo_update", side_effect=record_update):
+                _, metadata, returns = train_policy(config)
+
+        self.assertEqual(len(returns), 33)
+        self.assertEqual(collected_seeds, list(range(51, 84)))
+        self.assertEqual(update_events, [(32, 32), (33, 1)])
+        self.assertEqual(metadata["updates_this_run"], 2)
+        self.assertEqual(metadata["training_updates"], 2)
+
+    def test_batch_size_must_be_positive(self):
+        with self.assertRaisesRegex(ValueError, "batch_size"):
+            TrainingConfig(batch_size=0)
+
+    def test_gae_targets_do_not_cross_trajectory_boundaries(self):
+        trajectories = [
+            {"rewards": [1.0, 2.0], "values": [torch.tensor(0.0), torch.tensor(0.0)]},
+            {"rewards": [10.0], "values": [torch.tensor(0.0)]},
+        ]
+        config = TrainingConfig(gamma=0.5, gae_lambda=0.5)
+
+        advantages, returns = _compute_gae_targets(trajectories, config)
+
+        self.assertTrue(torch.allclose(advantages, torch.tensor([1.5, 2.0, 10.0])))
+        self.assertTrue(torch.allclose(returns, torch.tensor([1.5, 2.0, 10.0])))
 
     def test_training_resumes_state_and_archives_exact_previous_checkpoint(self):
         config = TrainingConfig(
@@ -384,6 +461,8 @@ class DurakRLTests(unittest.TestCase):
             self.assertTrue(resumed_metadata["resumed"])
             self.assertEqual(resumed_metadata["training_episodes"], 2)
             self.assertEqual(checkpoint["training_episodes"], 2)
+            self.assertEqual(resumed_metadata["training_updates"], 2)
+            self.assertEqual(checkpoint["training_updates"], 2)
             self.assertGreater(
                 resumed_metadata["training_step"], first_metadata["training_step"]
             )
